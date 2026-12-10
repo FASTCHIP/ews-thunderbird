@@ -1,13 +1,13 @@
 {
   "manifest_version": 2,
   "name": "Рабочий календарь Exchange",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Exchange Server: календарь, адресная книга, планировщик, встречи, ответы и изменение участников и переговорных.",
   "browser_specific_settings": {
     "gecko": {
       "id": "ews-calendar@client.local",
       "strict_min_version": "140.15.0",
-      "strict_max_version": "158.*"
+      "strict_max_version": "163.*"
     }
   },
   "background": {

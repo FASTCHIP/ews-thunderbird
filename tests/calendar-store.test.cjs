@@ -1,0 +1,21 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {runInNewContext}=require('node:vm');
+const source=readFileSync(require('node:path').join(__dirname,'../xpi/api.js'),'utf8');
+const adapter=source.split('\n').filter(l=>/^function (?:publish|hasItems|isMapStore)\(/.test(l)).join('\n');
+const {publish,hasItems}=runInNewContext(adapter+'\n({publish,hasItems})');
+for(const map of [false,true])test(`calendar snapshot preserves ${map?'Map':'object'} and notifies changes`,()=>{
+ const item=(id,value)=>({id,icalString:value});
+ const before=[item('delete','old'),item('modify','old'),item('same','same')];
+ const after=[item('modify','new'),item('same','same'),item('add','new')];
+ const object=xs=>Object.assign(Object.create(null),Object.fromEntries(xs.map(x=>[x.id,x])));
+ const calls=[];
+ const c={mItems:map?new Map(Object.entries(object(before))):object(before),startBatch:()=>calls.push('start'),endBatch:()=>calls.push('end'),observers:{notify:(ev,args)=>calls.push([ev,args.map(x=>x?.id)])},superCalendar:{id:'cal'}};
+ const entries=()=>map?[...c.mItems.values()]:Object.values(c.mItems);
+ publish(c,object(after));assert.deepEqual(entries(),after);assert.equal(hasItems(c.mItems),true);
+ assert.equal(Object.prototype.toString.call(c.mItems),map?'[object Map]':'[object Object]');
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),['start',['onDeleteItem',['delete']],['onModifyItem',['modify','modify']],['onAddItem',['add']],'end',['onLoad',['cal']]]);
+ calls.length=0;publish(c,object([]));assert.deepEqual(entries(),[]);assert.equal(hasItems(c.mItems),false);
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),['start',['onDeleteItem',['modify']],['onDeleteItem',['same']],['onDeleteItem',['add']],'end',['onLoad',['cal']]]);
+});
