@@ -4,15 +4,14 @@
 
 ## Установка
 
-В [релизе 0.6.3](https://github.com/FASTCHIP/ews-thunderbird/releases/tag/v0.6.3) выберите `ews-calendar-0.6.3-tb158.xpi` для **Thunderbird 158.0** или `ews-calendar-0.6.3.xpi` для **140.15.0 ESR**. Откройте **Дополнения и темы → ⚙ → Установить дополнение из файла…**. [Руководство](docs/XPI-0.6.3-RU.md).
+Скачайте **[`ews-calendar-0.6.4.xpi`](https://github.com/FASTCHIP/ews-thunderbird/releases/download/v0.6.4/ews-calendar-0.6.4.xpi)** — один файл для **Thunderbird 140.15.0 ESR** и **158.0**. Откройте **Дополнения и темы → ⚙ → Установить дополнение из файла…**. При обновлении с любой сборки 0.6.3 не удаляйте старый плагин: установите новый XPI поверх него. [Руководство](docs/XPI-0.6.4-RU.md).
 
 В штатном календаре доступны разовые встречи, адресная книга Exchange, свободное время, переговорные, приглашения и ответы, перенос, отмена и смена состава. Универсальные XPI не содержат адреса сервера. Для корпоративной сборки используйте `--site site.json` ([пример](docs/site.example.json)); не добавляйте пароли или токены.
 
 ## Сборка и быстрые тесты
 
 ```powershell
-python scripts/build_xpi.py --target tb158
-python scripts/build_xpi.py --target esr140
+python scripts/build_xpi.py
 python tests/test_xpi_targets.py
 node --test
 ```

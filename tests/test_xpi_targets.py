@@ -1,16 +1,17 @@
-"""Package boundaries and payload parity. Works with Python stdlib only."""
+"""One reproducible package for both Thunderbird release lines."""
 from pathlib import Path
 import unittest,tempfile,sys,json,subprocess,os
 from zipfile import ZipFile
-ROOT=Path(__file__).resolve().parents[1];VERSION=json.loads((ROOT/'xpi/manifest.json').read_text(encoding='utf8'))['version']
+ROOT=Path(__file__).resolve().parents[1]
+MANIFEST=json.loads((ROOT/'xpi/manifest.json').read_bytes())
 class Targets(unittest.TestCase):
- def test_two_bounded_targets(self):
+ def test_single_xpi_and_preset(self):
   with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR') or os.environ.get('TEMP')) as tmp:
-   data={}
-   for name,lo,hi in [('esr140','140.15.0','140.*'),('tb158','158.0','158.*')]:
-    p=Path(tmp)/(name+'.xpi');args=[sys.executable,str(ROOT/'scripts/build_xpi.py'),'--target',name,'--out',str(p)];subprocess.run(args,check=True,capture_output=True);raw=p.read_bytes();subprocess.run(args,check=True,capture_output=True);self.assertEqual(raw,p.read_bytes());
-    with ZipFile(p) as z:
-     self.assertIsNone(z.testzip());d={n:z.read(n) for n in z.namelist()};m=json.loads(d.pop('manifest.json'));g=m['browser_specific_settings']['gecko'];self.assertEqual((g.pop('strict_min_version'),g.pop('strict_max_version')),(lo,hi));self.assertEqual(g['id'],'ews-calendar@client.local');self.assertEqual(m['version'],VERSION);parent=d[m['experiment_apis']['ewsReader']['parent']['script']];self.assertNotIn(b'loadSubScript',parent);self.assertNotIn(b'@ews:static-helpers',parent);self.assertIn(b'var OrganizerController=',parent);self.assertNotIn('organizer-controller.js',d);data[name]=(m,d)
-   self.assertEqual(data['esr140'],data['tb158']);site=Path(tmp)/'site.json';site.write_text(json.dumps({'endpoint':'https://mail.dept.invalid/EWS/Exchange.asmx','domains':['dept.invalid'],'auth':'system'}),encoding='utf8');preset=Path(tmp)/'preset.xpi';subprocess.run([sys.executable,str(ROOT/'scripts/build_xpi.py'),'--target','tb158','--site',str(site),'--out',str(preset)],check=True,capture_output=True)
-   with ZipFile(preset) as z:self.assertEqual(json.loads(z.read('site.json')),json.loads(site.read_bytes()));self.assertEqual(json.loads(z.read('manifest.json'))['browser_specific_settings']['gecko']['strict_min_version'],'158.0')
+   p=Path(tmp)/'calendar.xpi';args=[sys.executable,str(ROOT/'scripts/build_xpi.py'),'--out',str(p)]
+   subprocess.run(args,check=True,capture_output=True);raw=p.read_bytes();subprocess.run(args,check=True,capture_output=True);self.assertEqual(raw,p.read_bytes())
+   with ZipFile(p) as z:
+    self.assertIsNone(z.testzip());default={n:z.read(n) for n in z.namelist()};m=json.loads(default['manifest.json']);g=m['browser_specific_settings']['gecko'];self.assertEqual((g['strict_min_version'],g['strict_max_version']),('140.15.0','158.*'));self.assertEqual(g['id'],'ews-calendar@client.local');self.assertEqual(m,MANIFEST);self.assertEqual(json.loads(default['site.json']),{'endpoint':'','domains':[],'auth':'system'});parent=default[m['experiment_apis']['ewsReader']['parent']['script']];self.assertNotIn(b'loadSubScript',parent);self.assertNotIn(b'@ews:static-helpers',parent);self.assertIn(b'var OrganizerController=',parent);self.assertNotIn('organizer-controller.js',default)
+   site=Path(tmp)/'site.json';cfg={'endpoint':'https://mail.dept.invalid/EWS/Exchange.asmx','domains':['dept.invalid'],'auth':'system'};site.write_text(json.dumps(cfg),encoding='utf8');subprocess.run(args+['--site',str(site)],check=True,capture_output=True)
+   with ZipFile(p) as z:
+    self.assertEqual(json.loads(z.read('site.json')),cfg);self.assertEqual({n:z.read(n) for n in z.namelist() if n!='site.json'},{n:v for n,v in default.items() if n!='site.json'})
 if __name__=='__main__':unittest.main()
