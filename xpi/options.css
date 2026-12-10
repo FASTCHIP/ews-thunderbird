@@ -1,0 +1,1 @@
+html{color-scheme:light dark;font:menu}main{max-width:48rem;margin:2rem auto;padding:0 1rem}fieldset,label{display:grid;gap:.45rem}fieldset{padding:1rem}input,select,button{font:inherit;padding:.45rem}button{width:fit-content;cursor:pointer}section{border-bottom:1px solid GrayText;padding:.6rem 0}section button{margin:0 .5rem .3rem 0}output{display:block;color:LinkText}

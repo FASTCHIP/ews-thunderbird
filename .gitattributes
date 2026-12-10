@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# The deterministic builder consumes these files as bytes.
+xpi/** -text

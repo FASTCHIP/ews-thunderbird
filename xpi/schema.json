@@ -1,0 +1,354 @@
+[
+  {
+    "namespace": "ewsReader",
+    "functions": [
+      {
+        "name": "start",
+        "type": "function",
+        "async": true,
+        "parameters": []
+      },
+      {
+        "name": "inspect",
+        "type": "function",
+        "async": true,
+        "parameters": []
+      },
+      {
+        "name": "configure",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "endpoint",
+            "type": "string"
+          },
+          {
+            "name": "domains",
+            "type": "string"
+          },
+          {
+            "name": "auth",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "refresh",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "signIn",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetList",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetInspect",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "source",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "meetMail",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "account",
+            "type": "string"
+          },
+          {
+            "name": "message",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetCreate",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "draft",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "meetReply",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "source",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          },
+          {
+            "name": "action",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetContext",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "directorySearch",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "query",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "nativeDirectorySearch",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "book",
+            "type": "string"
+          },
+          {
+            "name": "query",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "roomLists",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "roomSearch",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "list",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "availability",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "spec",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "plannedCreate",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "draft",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          },
+          {
+            "name": "guard",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "orgList",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "orgInspect",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "orgRecover",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "orgPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "stamp",
+            "type": "string"
+          },
+          {
+            "name": "verb",
+            "type": "string"
+          },
+          {
+            "name": "draft",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          },
+          {
+            "name": "guard",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      }
+    ],
+    "events": [
+      {
+        "name": "onBindingsChanged",
+        "type": "function",
+        "parameters": []
+      }
+    ]
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "endpoint": "https://mail.example.invalid/EWS/Exchange.asmx",
+  "domains": [
+    "example.invalid"
+  ],
+  "auth": "system"
+}
