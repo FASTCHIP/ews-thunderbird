@@ -3,7 +3,7 @@ var RosterUI=(()=>{
  'use strict';const roleByField={required:'Required',optional:'Optional',resources:'Resource'},title={Required:'Обязательный',Optional:'Необязательный',Resource:'Ресурс / переговорная'};let owner='',baseline=[],current=[],timeInvalid=false;const knownRooms=new Set();
  const el=(n,text)=>{const a=document.createElement(n);if(text!==undefined)a.textContent=text;return a;};const shape=rows=>rows.map(r=>r.role+' '+r.email).sort().join('\n');
  function clear(){owner='';baseline=[];current=[];knownRooms.clear();timeInvalid=false;$('rosterMembers').replaceChildren();$('rosterStatus').textContent='';$('rosterEmail').value='';$('rosterRole').value='required';$('rosterTimeGate').hidden=true;$('rosterUseRoom').hidden=true;$('rosterNotifyAll').checked=false;$('rosterAudienceOption').hidden=true;$('rosterPanel').open=false;}
- function start(info){clear();if(!info.canChange)return;owner=info.owner;baseline=info.att.map(({email,role,name})=>({email,role,name}));current=baseline.map(a=>({...a}));render();}
+ function start(info){clear();if(!info.canChange)return;owner=info.owner;baseline=info.att.map(({email,role,name})=>({email,role,name}));current=baseline.map(a=>({...a}));$('rosterPanel').open=true;render();}
  function changed(){return shape(baseline)!==shape(current);}
  function mutation(msg){if(PlannerUI.guard())timeInvalid=true;PlannerUI.invalidate();$('rosterTimeGate').hidden=!timeInvalid;render();$('rosterStatus').textContent=msg+' Пока ничего не отправлено.';}
  function pickedRoom(){const all=current.filter(a=>a.role==='Resource');return all.length===1&&knownRooms.has(all[0].email)&&all[0].name?all[0]:null;}
