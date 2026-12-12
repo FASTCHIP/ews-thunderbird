@@ -1,0 +1,443 @@
+{
+ "version": 1,
+ "generated": "2026-12-12",
+ "note": "Канонические XML текущего провода 0.6.7. Не менять без отдельного решения: замок против рефакторинга.",
+ "cases": [
+  {
+   "id": "meeting.create.basic",
+   "call": "MeetingWire.create",
+   "args": [
+    "folder-1",
+    {
+     "subject": "Коротко",
+     "start": "2026-12-15T09:00:00.000Z",
+     "end": "2026-12-15T09:15:00.000Z",
+     "location": "",
+     "body": "",
+     "required": [
+      "a@example.invalid"
+     ],
+     "optional": []
+    },
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem SendMeetingInvitations=\"SendToAllAndSaveCopy\"><m:SavedItemFolderId><t:FolderId Id=\"folder-1\"/></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>Коротко</t:Subject><t:Body BodyType=\"Text\"></t:Body><t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=\"93563771-67ae-4a2d-b1ef-9930fa28c864\" PropertyName=\"EwsTbMeetingSubmission\" PropertyType=\"String\"/><t:Value>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</t:Value></t:ExtendedProperty><t:Start>2026-12-15T09:00:00.000Z</t:Start><t:End>2026-12-15T09:15:00.000Z</t:End><t:IsAllDayEvent>false</t:IsAllDayEvent><t:LegacyFreeBusyStatus>Busy</t:LegacyFreeBusyStatus><t:Location></t:Location><t:RequiredAttendees><t:Attendee><t:Mailbox><t:EmailAddress>a@example.invalid</t:EmailAddress></t:Mailbox></t:Attendee></t:RequiredAttendees><t:StartTimeZone Id=\"UTC\"/><t:EndTimeZone Id=\"UTC\"/></t:CalendarItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "2ae043bf234bc9f3690d33890d7efee99c1e5cd0d22813ef3968af925d5e6cb6"
+  },
+  {
+   "id": "meeting.create.resources",
+   "call": "MeetingWire.create",
+   "args": [
+    "f<&\"",
+    {
+     "subject": "План & этапы",
+     "start": "2026-12-15T10:00:00.000Z",
+     "end": "2026-12-15T10:30:00.000Z",
+     "location": "Переговорная 3",
+     "body": "Пункт 1\nПункт 2",
+     "required": [
+      "a@example.invalid"
+     ],
+     "optional": [
+      "c@example.invalid"
+     ],
+     "resources": [
+      "room@example.invalid"
+     ]
+    },
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem SendMeetingInvitations=\"SendToAllAndSaveCopy\"><m:SavedItemFolderId><t:FolderId Id=\"f&lt;&amp;&quot;\"/></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>План &amp; этапы</t:Subject><t:Body BodyType=\"Text\">Пункт 1\nПункт 2</t:Body><t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=\"93563771-67ae-4a2d-b1ef-9930fa28c864\" PropertyName=\"EwsTbMeetingSubmission\" PropertyType=\"String\"/><t:Value>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</t:Value></t:ExtendedProperty><t:Start>2026-12-15T10:00:00.000Z</t:Start><t:End>2026-12-15T10:30:00.000Z</t:End><t:IsAllDayEvent>false</t:IsAllDayEvent><t:LegacyFreeBusyStatus>Busy</t:LegacyFreeBusyStatus><t:Location>Переговорная 3</t:Location><t:RequiredAttendees><t:Attendee><t:Mailbox><t:EmailAddress>a@example.invalid</t:EmailAddress></t:Mailbox></t:Attendee></t:RequiredAttendees><t:OptionalAttendees><t:Attendee><t:Mailbox><t:EmailAddress>c@example.invalid</t:EmailAddress></t:Mailbox></t:Attendee></t:OptionalAttendees><t:Resources><t:Attendee><t:Mailbox><t:EmailAddress>room@example.invalid</t:EmailAddress></t:Mailbox></t:Attendee></t:Resources><t:StartTimeZone Id=\"UTC\"/><t:EndTimeZone Id=\"UTC\"/></t:CalendarItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "752a6513fcec073de2c770cbf5263aa5b02621c712c6f6e28b5ccd405f24d447"
+  },
+  {
+   "id": "meeting.reply.accept",
+   "call": "MeetingWire.reply",
+   "args": [
+    "accept",
+    "x<&\"",
+    "ck1"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem MessageDisposition=\"SendAndSaveCopy\"><m:Items><t:AcceptItem><t:ReferenceItemId Id=\"x&lt;&amp;&quot;\" ChangeKey=\"ck1\"/></t:AcceptItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "44d0e8d9ffbc784a70accd87b5e7d53edf59cd810c970f9bf1ea1d6920165445"
+  },
+  {
+   "id": "meeting.reply.tentative",
+   "call": "MeetingWire.reply",
+   "args": [
+    "tentative",
+    "AQAA=",
+    "ck2"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem MessageDisposition=\"SendAndSaveCopy\"><m:Items><t:TentativelyAcceptItem><t:ReferenceItemId Id=\"AQAA=\" ChangeKey=\"ck2\"/></t:TentativelyAcceptItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "5be0c775f0de526b6d9df66b1500f7e88b309fb23364e179e55acff62bf0573a"
+  },
+  {
+   "id": "meeting.reply.decline",
+   "call": "MeetingWire.reply",
+   "args": [
+    "decline",
+    "id/3+",
+    "ck 3"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem MessageDisposition=\"SendAndSaveCopy\"><m:Items><t:DeclineItem><t:ReferenceItemId Id=\"id/3+\" ChangeKey=\"ck 3\"/></t:DeclineItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "9384747990204c74f9589183128effe7ba67b2d600dbdbd1628462014c813b33"
+  },
+  {
+   "id": "meeting.folderRequest",
+   "call": "MeetingWire.folderRequest",
+   "args": [
+    "calendar",
+    "b@example.invalid"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id=\"calendar\"><t:Mailbox><t:EmailAddress>b@example.invalid</t:EmailAddress></t:Mailbox></t:DistinguishedFolderId></m:FolderIds></m:GetFolder></s:Body></s:Envelope>",
+   "sha256": "f709e706662944bfd24a22ae41245ec05f9def1a416eba10484b0815069b0dc2"
+  },
+  {
+   "id": "meeting.detailsRequest.calendar",
+   "call": "MeetingWire.detailsRequest",
+   "args": [
+    "item-1",
+    "calendar"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI=\"item:ParentFolderId\"/><t:FieldURI FieldURI=\"item:Subject\"/><t:FieldURI FieldURI=\"item:ResponseObjects\"/><t:FieldURI FieldURI=\"calendar:Start\"/><t:FieldURI FieldURI=\"calendar:End\"/><t:FieldURI FieldURI=\"calendar:IsCancelled\"/><t:FieldURI FieldURI=\"calendar:IsMeeting\"/><t:FieldURI FieldURI=\"calendar:CalendarItemType\"/><t:FieldURI FieldURI=\"calendar:MyResponseType\"/><t:FieldURI FieldURI=\"calendar:UID\"/><t:FieldURI FieldURI=\"calendar:Organizer\"/><t:FieldURI FieldURI=\"calendar:RequiredAttendees\"/><t:FieldURI FieldURI=\"calendar:OptionalAttendees\"/><t:FieldURI FieldURI=\"calendar:Resources\"/><t:FieldURI FieldURI=\"calendar:Location\"/><t:FieldURI FieldURI=\"item:HasAttachments\"/><t:FieldURI FieldURI=\"item:Attachments\"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id=\"item-1\"/></m:ItemIds></m:GetItem></s:Body></s:Envelope>",
+   "sha256": "a95ca2a10c5cd1d75b7e4fee036aa1f2a34ab4d3a74588ccfdf503b4fdd93853"
+  },
+  {
+   "id": "meeting.detailsRequest.request",
+   "call": "MeetingWire.detailsRequest",
+   "args": [
+    "item-2",
+    "request"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI=\"item:ParentFolderId\"/><t:FieldURI FieldURI=\"item:Subject\"/><t:FieldURI FieldURI=\"item:ResponseObjects\"/><t:FieldURI FieldURI=\"calendar:Start\"/><t:FieldURI FieldURI=\"calendar:End\"/><t:FieldURI FieldURI=\"calendar:IsCancelled\"/><t:FieldURI FieldURI=\"calendar:IsMeeting\"/><t:FieldURI FieldURI=\"calendar:CalendarItemType\"/><t:FieldURI FieldURI=\"calendar:MyResponseType\"/><t:FieldURI FieldURI=\"calendar:UID\"/><t:FieldURI FieldURI=\"calendar:Organizer\"/><t:FieldURI FieldURI=\"calendar:RequiredAttendees\"/><t:FieldURI FieldURI=\"calendar:OptionalAttendees\"/><t:FieldURI FieldURI=\"calendar:Resources\"/><t:FieldURI FieldURI=\"calendar:Location\"/><t:FieldURI FieldURI=\"meeting:AssociatedCalendarItemId\"/><t:FieldURI FieldURI=\"meeting:IsOutOfDate\"/><t:FieldURI FieldURI=\"meeting:HasBeenProcessed\"/><t:FieldURI FieldURI=\"meeting:IsDelegated\"/><t:FieldURI FieldURI=\"meetingRequest:MeetingRequestType\"/><t:FieldURI FieldURI=\"message:InternetMessageId\"/><t:FieldURI FieldURI=\"item:HasAttachments\"/><t:FieldURI FieldURI=\"item:Attachments\"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id=\"item-2\"/></m:ItemIds></m:GetItem></s:Body></s:Envelope>",
+   "sha256": "7d3de64d3defc49d79b32108d9217555b9f457eb79ff67788592474524daa2c3"
+  },
+  {
+   "id": "meeting.find",
+   "call": "MeetingWire.find",
+   "args": [
+    "AAMkAD==",
+    "marker",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:FindItem Traversal=\"Shallow\"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned=\"2\" Offset=\"0\" BasePoint=\"Beginning\"/><m:Restriction><t:IsEqualTo><t:ExtendedFieldURI PropertySetId=\"93563771-67ae-4a2d-b1ef-9930fa28c864\" PropertyName=\"EwsTbMeetingSubmission\" PropertyType=\"String\"/><t:FieldURIOrConstant><t:Constant Value=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:FolderId Id=\"AAMkAD==\"/></m:ParentFolderIds></m:FindItem></s:Body></s:Envelope>",
+   "sha256": "7a66e7d746c3174a560aa9b0f5a4a9770220cb6522d3c53c977ac0a4a91778d0"
+  },
+  {
+   "id": "meeting.messageId",
+   "call": "MeetingWire.messageId",
+   "args": [
+    "abc@test.invalid"
+   ],
+   "xml": "<abc@test.invalid>",
+   "sha256": "20c26c9ed504bfa9663d25771dc0721ef16c46804829495b58885f6e620fabb5"
+  },
+  {
+   "id": "planner.resolveRequest",
+   "call": "PlannerWire.resolveRequest",
+   "args": [
+    "Иванов"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:ResolveNames SearchScope=\"ActiveDirectory\" ReturnFullContactData=\"true\"><m:UnresolvedEntry>Иванов</m:UnresolvedEntry></m:ResolveNames></s:Body></s:Envelope>",
+   "sha256": "d8219e439acbdc6abfee5957de2320fdb98c6f63d83c861720d0b64e30abe9d4"
+  },
+  {
+   "id": "planner.listsRequest",
+   "call": "PlannerWire.listsRequest",
+   "args": [],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetRoomLists/></s:Body></s:Envelope>",
+   "sha256": "0ca9369a5636e86f0f7c2cd3a376ef2c936529302c4b32412d3d40fe9dbc4278"
+  },
+  {
+   "id": "planner.roomsRequest",
+   "call": "PlannerWire.roomsRequest",
+   "args": [
+    "rooms@example.invalid"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetRooms><m:RoomList><t:EmailAddress>rooms@example.invalid</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></m:RoomList></m:GetRooms></s:Body></s:Envelope>",
+   "sha256": "6759445cda2a9b992550730c6ed5ac0f2cc233772236846133196f6ce47ff324"
+  },
+  {
+   "id": "planner.availabilityRequest",
+   "call": "PlannerWire.availabilityRequest",
+   "args": [
+    {
+     "start": "2026-12-15T00:00:00.000Z",
+     "end": "2026-12-16T00:00:00.000Z",
+     "duration": 30,
+     "includeOptional": false,
+     "people": [
+      {
+       "email": "b@example.invalid",
+       "role": "Organizer"
+      },
+      {
+       "email": "a@example.invalid",
+       "role": "Required"
+      },
+      {
+       "email": "room@example.invalid",
+       "role": "Resource"
+      }
+     ],
+     "count": 96,
+     "interval": 15,
+     "wireStart": "2026-12-15T00:00:00.000Z",
+     "wireEnd": "2026-12-16T00:00:00.000Z",
+     "wireCount": 96,
+     "offset": 0
+    }
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetUserAvailabilityRequest><m:MailboxDataArray><t:MailboxData><t:Email><t:Address>b@example.invalid</t:Address></t:Email><t:AttendeeType>Organizer</t:AttendeeType><t:ExcludeConflicts>false</t:ExcludeConflicts></t:MailboxData><t:MailboxData><t:Email><t:Address>a@example.invalid</t:Address></t:Email><t:AttendeeType>Required</t:AttendeeType><t:ExcludeConflicts>false</t:ExcludeConflicts></t:MailboxData><t:MailboxData><t:Email><t:Address>room@example.invalid</t:Address></t:Email><t:AttendeeType>Resource</t:AttendeeType><t:ExcludeConflicts>false</t:ExcludeConflicts></t:MailboxData></m:MailboxDataArray><t:FreeBusyViewOptions><t:TimeWindow><t:StartTime>2026-12-15T00:00:00</t:StartTime><t:EndTime>2026-12-16T00:00:00</t:EndTime></t:TimeWindow><t:MergedFreeBusyIntervalInMinutes>15</t:MergedFreeBusyIntervalInMinutes><t:RequestedView>MergedOnly</t:RequestedView></t:FreeBusyViewOptions></m:GetUserAvailabilityRequest></s:Body></s:Envelope>",
+   "sha256": "735bba640cc252d2071cac83fa721c5fee006bd38d63826bae95ecf81a3db354"
+  },
+  {
+   "id": "organizer.cancelXml",
+   "call": "OrganizerWire.cancelXml",
+   "args": [
+    "item-1",
+    "ck-1",
+    "Перенос отменён"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem MessageDisposition=\"SendAndSaveCopy\"><m:Items><t:CancelCalendarItem><t:ReferenceItemId Id=\"item-1\" ChangeKey=\"ck-1\"/><t:NewBodyContent BodyType=\"Text\">Перенос отменён</t:NewBodyContent></t:CancelCalendarItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "ab987b2feeca0ee5dc48fa066603f606a2c5c6330cd1907fd4cb5b7775519685"
+  },
+  {
+   "id": "organizer.detailXml",
+   "call": "OrganizerWire.detailXml",
+   "args": [
+    "item-2"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI=\"item:ParentFolderId\"/><t:FieldURI FieldURI=\"item:Subject\"/><t:FieldURI FieldURI=\"item:ResponseObjects\"/><t:FieldURI FieldURI=\"item:EffectiveRights\"/><t:FieldURI FieldURI=\"calendar:UID\"/><t:FieldURI FieldURI=\"calendar:Start\"/><t:FieldURI FieldURI=\"calendar:End\"/><t:FieldURI FieldURI=\"calendar:IsMeeting\"/><t:FieldURI FieldURI=\"calendar:IsCancelled\"/><t:FieldURI FieldURI=\"calendar:IsRecurring\"/><t:FieldURI FieldURI=\"calendar:CalendarItemType\"/><t:FieldURI FieldURI=\"calendar:MeetingRequestWasSent\"/><t:FieldURI FieldURI=\"calendar:IsAllDayEvent\"/><t:FieldURI FieldURI=\"calendar:MyResponseType\"/><t:FieldURI FieldURI=\"calendar:Location\"/><t:FieldURI FieldURI=\"calendar:Organizer\"/><t:FieldURI FieldURI=\"calendar:RequiredAttendees\"/><t:FieldURI FieldURI=\"calendar:OptionalAttendees\"/><t:FieldURI FieldURI=\"calendar:Resources\"/><t:ExtendedFieldURI PropertySetId=\"93563771-67ae-4a2d-b1ef-9930fa28c864\" PropertyName=\"EwsTbOrganizerChange\" PropertyType=\"String\"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id=\"item-2\"/></m:ItemIds></m:GetItem></s:Body></s:Envelope>",
+   "sha256": "b71cceb088813100f6840890a4998ee23672d7f4d5189df3395a4d034dd36dca"
+  },
+  {
+   "id": "roster.snapshot",
+   "call": "RosterWire.snapshot",
+   "args": [
+    "b@example.invalid",
+    [
+     {
+      "email": "a@example.invalid",
+      "role": "Required"
+     },
+     {
+      "email": "c@example.invalid",
+      "role": "Optional"
+     },
+     {
+      "email": "room@example.invalid",
+      "role": "Resource"
+     }
+    ]
+   ],
+   "kind": "value",
+   "value": {
+    "required": [
+     "a@example.invalid"
+    ],
+    "optional": [
+     "c@example.invalid"
+    ],
+    "resources": [
+     "room@example.invalid"
+    ]
+   }
+  },
+  {
+   "id": "meeting.draft.min",
+   "call": "MeetingWire.draft",
+   "args": [
+    {
+     "subject": "Коротко",
+     "start": "2026-12-15T09:00:00.000Z",
+     "end": "2026-12-15T09:15:00.000Z",
+     "location": "",
+     "body": "",
+     "required": [
+      "a@example.invalid"
+     ],
+     "optional": []
+    },
+    "b@example.invalid"
+   ],
+   "kind": "value",
+   "value": {
+    "subject": "Коротко",
+    "start": "2026-12-15T09:00:00.000Z",
+    "end": "2026-12-15T09:15:00.000Z",
+    "location": "",
+    "body": "",
+    "required": [
+     "a@example.invalid"
+    ],
+    "optional": []
+   }
+  },
+  {
+   "id": "meeting.draft.full",
+   "call": "MeetingWire.draft",
+   "args": [
+    {
+     "subject": "План & этапы",
+     "start": "2026-12-15T10:00:00.000Z",
+     "end": "2026-12-15T10:30:00.000Z",
+     "location": "Переговорная 3",
+     "body": "Пункт 1\nПункт 2",
+     "required": [
+      "a@example.invalid"
+     ],
+     "optional": [
+      "c@example.invalid"
+     ],
+     "resources": [
+      "room@example.invalid"
+     ]
+    },
+    "b@example.invalid"
+   ],
+   "kind": "value",
+   "value": {
+    "subject": "План & этапы",
+    "start": "2026-12-15T10:00:00.000Z",
+    "end": "2026-12-15T10:30:00.000Z",
+    "location": "Переговорная 3",
+    "body": "Пункт 1\nПункт 2",
+    "required": [
+     "a@example.invalid"
+    ],
+    "optional": [
+     "c@example.invalid"
+    ],
+    "resources": [
+     "room@example.invalid"
+    ]
+   }
+  },
+  {
+   "id": "meeting.draft.cyr",
+   "call": "MeetingWire.draft",
+   "args": [
+    {
+     "subject": "Встреча «бюджет» & <итоги>",
+     "start": "2026-12-16T07:00:00.000Z",
+     "end": "2026-12-16T08:00:00.000Z",
+     "location": "Зал \"А\" & B",
+     "body": "a < b & c > d 'q' \"w\"",
+     "required": [
+      "ivan@example.invalid",
+      "a@example.invalid"
+     ],
+     "optional": []
+    },
+    "b@example.invalid"
+   ],
+   "kind": "value",
+   "value": {
+    "subject": "Встреча «бюджет» & <итоги>",
+    "start": "2026-12-16T07:00:00.000Z",
+    "end": "2026-12-16T08:00:00.000Z",
+    "location": "Зал \"А\" & B",
+    "body": "a < b & c > d 'q' \"w\"",
+    "required": [
+     "a@example.invalid",
+     "ivan@example.invalid"
+    ],
+    "optional": []
+   }
+  },
+  {
+   "id": "meeting.personal.min",
+   "call": "MeetingWire.personalDraft",
+   "args": [
+    {
+     "subject": "Коротко",
+     "start": "2026-12-15T09:00:00.000Z",
+     "end": "2026-12-15T09:15:00.000Z"
+    }
+   ],
+   "kind": "value",
+   "value": {
+    "subject": "Коротко",
+    "body": "",
+    "location": "",
+    "start": "2026-12-15T09:00:00.000Z",
+    "end": "2026-12-15T09:15:00.000Z",
+    "allDay": false,
+    "reminder": {
+     "set": false,
+     "minutes": 0
+    },
+    "busy": "Busy",
+    "sensitivity": "Normal",
+    "categories": []
+   }
+  },
+  {
+   "id": "meeting.personal.allDay",
+   "call": "MeetingWire.personal",
+   "args": [
+    "f-1",
+    {
+     "subject": "Отпуск",
+     "body": "",
+     "location": "",
+     "start": "2026-12-24T00:00:00.000Z",
+     "end": "2026-12-26T00:00:00.000Z",
+     "allDay": true,
+     "reminder": {
+      "set": true,
+      "minutes": 0
+     },
+     "busy": "Free",
+     "sensitivity": "Normal",
+     "categories": []
+    },
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+   ],
+   "kind": "xml",
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem SendMeetingInvitations=\"SendToNone\"><m:SavedItemFolderId><t:FolderId Id=\"f-1\"/></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>Отпуск</t:Subject><t:Body BodyType=\"Text\"></t:Body><t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=\"93563771-67ae-4a2d-b1ef-9930fa28c864\" PropertyName=\"EwsTbMeetingSubmission\" PropertyType=\"String\"/><t:Value>cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc</t:Value></t:ExtendedProperty><t:Start>2026-12-24T00:00:00.000Z</t:Start><t:End>2026-12-26T00:00:00.000Z</t:End><t:IsAllDayEvent>true</t:IsAllDayEvent><t:LegacyFreeBusyStatus>Free</t:LegacyFreeBusyStatus><t:Location></t:Location><t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>0</t:ReminderMinutesBeforeStart><t:Sensitivity>Normal</t:Sensitivity><t:StartTimeZone Id=\"UTC\"/><t:EndTimeZone Id=\"UTC\"/></t:CalendarItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "ce52c54284cc6d9b7333f5a28a18862f2cf772af096a28607b31022b244cfb52"
+  },
+  {
+   "id": "meeting.personal.full",
+   "call": "MeetingWire.personal",
+   "args": [
+    "f<&\"",
+    {
+     "subject": "Итоги & планы <Q4>",
+     "body": "Пункт 1\nПункт 2",
+     "location": "Зал \"А\" & B",
+     "start": "2027-01-11T07:00:00.000Z",
+     "end": "2027-01-11T08:30:00.000Z",
+     "allDay": false,
+     "reminder": {
+      "set": true,
+      "minutes": 15
+     },
+     "busy": "OOF",
+     "sensitivity": "Private",
+     "categories": [
+      "Важное",
+      "Проект <X>"
+     ]
+    },
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+   ],
+   "kind": "xml",
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:CreateItem SendMeetingInvitations=\"SendToNone\"><m:SavedItemFolderId><t:FolderId Id=\"f&lt;&amp;&quot;\"/></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>Итоги &amp; планы &lt;Q4&gt;</t:Subject><t:Body BodyType=\"Text\">Пункт 1\nПункт 2</t:Body><t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=\"93563771-67ae-4a2d-b1ef-9930fa28c864\" PropertyName=\"EwsTbMeetingSubmission\" PropertyType=\"String\"/><t:Value>cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc</t:Value></t:ExtendedProperty><t:Start>2027-01-11T07:00:00.000Z</t:Start><t:End>2027-01-11T08:30:00.000Z</t:End><t:IsAllDayEvent>false</t:IsAllDayEvent><t:LegacyFreeBusyStatus>OOF</t:LegacyFreeBusyStatus><t:Location>Зал &quot;А&quot; &amp; B</t:Location><t:Categories><t:String>Важное</t:String><t:String>Проект &lt;X&gt;</t:String></t:Categories><t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>15</t:ReminderMinutesBeforeStart><t:Sensitivity>Private</t:Sensitivity><t:StartTimeZone Id=\"UTC\"/><t:EndTimeZone Id=\"UTC\"/></t:CalendarItem></m:Items></m:CreateItem></s:Body></s:Envelope>",
+   "sha256": "f900600974a0ebba238fc10d7bc815fe5620b19fadca4e0fc1eb3ae84b4d874b"
+  },
+  {
+   "id": "meeting.personalCheckRequest",
+   "call": "MeetingWire.personalCheckRequest",
+   "args": [
+    "AAMk<&\""
+   ],
+   "kind": "xml",
+   "xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Header><t:RequestServerVersion Version=\"Exchange2010_SP2\"/><t:TimeZoneContext><t:TimeZoneDefinition Id=\"UTC\"/></t:TimeZoneContext></s:Header><s:Body><m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI=\"item:ParentFolderId\"/><t:FieldURI FieldURI=\"item:Subject\"/><t:FieldURI FieldURI=\"item:Sensitivity\"/><t:FieldURI FieldURI=\"item:Categories\"/><t:FieldURI FieldURI=\"calendar:Start\"/><t:FieldURI FieldURI=\"calendar:End\"/><t:FieldURI FieldURI=\"calendar:IsAllDayEvent\"/><t:FieldURI FieldURI=\"calendar:LegacyFreeBusyStatus\"/><t:FieldURI FieldURI=\"calendar:CalendarItemType\"/><t:FieldURI FieldURI=\"calendar:IsCancelled\"/><t:FieldURI FieldURI=\"calendar:IsMeeting\"/><t:FieldURI FieldURI=\"calendar:ReminderIsSet\"/><t:FieldURI FieldURI=\"calendar:ReminderMinutesBeforeStart\"/><t:FieldURI FieldURI=\"calendar:Location\"/><t:FieldURI FieldURI=\"calendar:RequiredAttendees\"/><t:FieldURI FieldURI=\"calendar:OptionalAttendees\"/><t:FieldURI FieldURI=\"calendar:Resources\"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id=\"AAMk&lt;&amp;&quot;\"/></m:ItemIds></m:GetItem></s:Body></s:Envelope>",
+   "sha256": "3dca0c943088d53a2909b3c3dcec2307032e0775f107ede0353214b1667847fd"
+  }
+ ]
+}

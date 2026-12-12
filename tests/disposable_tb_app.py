@@ -1,9 +1,10 @@
 """Install the QA hook only inside the designated disposable clone. Keep the known enterprise trust setting intact."""
 from pathlib import Path
 import re
+from stand_root import is_stand_root
 
 def qa_config(root,app,body,name='ews-live-qa.cfg'):
- root=root.resolve();app=app.resolve();assert app!=root and app.is_relative_to(root) and root.name.startswith(('xpi-e2e-','compat-')) and (app/'application.ini').is_file(), 'Refusing to edit a non-test application';prefs=app/'defaults/pref';prefs.mkdir(parents=True,exist_ok=True);names=set()
+ root=root.resolve();app=app.resolve();assert app!=root and app.is_relative_to(root) and is_stand_root(root) and (app/'application.ini').is_file(), 'Refusing to edit a non-test application';prefs=app/'defaults/pref';prefs.mkdir(parents=True,exist_ok=True);names=set()
  for fp in prefs.glob('*.js'):
   for n in re.findall(r'\b(?:pref|defaultPref)\(\s*["\']general\.config\.filename["\']\s*,\s*["\']([^"\']+)["\']\s*\)',fp.read_text(encoding='utf-8-sig',errors='replace')):names.add(n)
  if len(names)>1:raise ValueError('Multiple existing AutoConfig files; use a clean vendor image for this test')

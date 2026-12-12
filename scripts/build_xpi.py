@@ -1,22 +1,83 @@
 """Build the standalone Thunderbird extension; no RPM, registry, token or server required."""
 from pathlib import Path
 from zipfile import ZipFile,ZipInfo,ZIP_DEFLATED
-import argparse,hashlib,json,re,sys
+import argparse,hashlib,json,re,sys,unicodedata
 from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parents[1]
-HELPERS=('zones.js', 'core.js', 'meeting-wire.js', 'planner-wire.js', 'meeting-controller.js', 'roster-wire.js', 'organizer-wire.js', 'organizer-controller.js')
+HELPERS=('zones.js', 'core.js', 'meeting-wire.js', 'recurrence.js', 'planner-wire.js', 'meeting-controller.js', 'roster-wire.js', 'organizer-wire.js', 'organizer-controller.js', 'occurrence-controller.js')
 FILES=('UNICODE-LICENSE.txt', 'api.js', 'background.js', 'manifest.json', 'meetings.css', 'meetings.html', 'meetings.js', 'meetings.svg', 'planner-ui.js', 'organizer-ui.js', 'roster-ui.js', 'options.css', 'options.html', 'options.js', 'schema.json', 'site.json')
 STATIC_MARK=b'/* @ews:static-helpers */'
 def parent_script(template):
  if template.count(STATIC_MARK)!=1:raise RuntimeError('Expected exactly one static helper insertion point')
  parts=[b'// module: '+n.encode('ascii')+b'\n'+(ROOT/'xpi'/n).read_bytes().replace(b'\r\n',b'\n') for n in HELPERS]
  return template.replace(STATIC_MARK,b'\n;\n'.join(parts))
+DOMAIN=r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
+PATH_SAFE=set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/[]|%")
+def dot_segments(path):
+ # WHATWG removes "." and ".." segments for special schemes; percent-encoded
+ # dots ("%2e", ".%2e", "%2e.") count as dot segments too. A trailing slash is kept.
+ def kind(seg):
+  s=seg.lower()
+  if s in ('.','%2e'):return 1
+  if s in ('..','.%2e','%2e.','%2e%2e'):return 2
+  return 0
+ out=[]
+ segs=path.split("/")[1:]
+ for seg in segs:
+  k=kind(seg)
+  if k==1:continue
+  if k==2:
+   if out:out.pop()
+   continue
+  out.append(seg)
+ if segs and kind(segs[-1]):out.append("")
+ return "/"+"/".join(out)
+def host_ascii(host):
+ # The client parses hosts with UTS46 (NFKC + punycode per label, no IDNA2003
+ # "straße"->"strasse" shortcut). Mirror that; reject labels holding characters
+ # whose UTS46 mapping is not covered here.
+ try:return host.encode('ascii').decode('ascii')
+ except UnicodeError:pass
+ out=[]
+ for lab in host.split('.'):
+  if lab.isascii():out.append(lab);continue
+  norm=unicodedata.normalize('NFKC',lab).lower()
+  if not all(c=='-' or unicodedata.category(c)[0] in 'LMN' for c in norm):raise ValueError('Trusted HTTPS endpoint required')
+  try:out.append('xn--'+norm.encode('punycode').decode('ascii'))
+  except UnicodeError:raise ValueError('Trusted HTTPS endpoint required')
+ return '.'.join(out)
+def canonical_href(endpoint):
+ # Length and shape must match the client's WHATWG URL (xpi/core.js endpoint()).
+ if not isinstance(endpoint,str):raise ValueError('Trusted HTTPS endpoint required')
+ raw=endpoint.strip()
+ if any(ord(c)<0x20 or ord(c)==0x7f for c in raw):raise ValueError('Trusted HTTPS endpoint required')
+ u=urlsplit(raw)
+ if u.scheme!='https' or not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment:raise ValueError('Trusted HTTPS endpoint required')
+ try:port=u.port
+ except ValueError:raise ValueError('Trusted HTTPS endpoint required')
+ host=u.hostname.lower()
+ ascii_host=host_ascii(host)
+ if re.fullmatch(r'[0-9.]+',ascii_host):
+  # WHATWG re-parses numeric hosts (octal/hex/short forms); only the canonical
+  # dotted quad is stable enough to compare.
+  parts=ascii_host.split('.')
+  if len(parts)!=4 or any(not p.isdigit() or (len(p)>1 and p[0]=='0') or int(p)>255 for p in parts):raise ValueError('Trusted HTTPS endpoint required')
+ if not re.fullmatch(r'(?:[a-z0-9_-]+\.)*[a-z0-9_-]+\.?',ascii_host):raise ValueError('Trusted HTTPS endpoint required')
+ netloc=ascii_host if port in (None,443) else ascii_host+':'+str(port)
+ path=dot_segments((u.path or '/').replace('\\','/'))
+ encoded=''.join(c if c in PATH_SAFE else ''.join(f'%{b:02X}' for b in c.encode('utf-8')) for c in path)
+ return 'https://'+netloc+encoded
 def preset(path):
  cfg=json.loads(path.read_text(encoding='utf-8-sig'))
  if set(cfg)!= {'endpoint','domains','auth'} or cfg['auth'] not in ('basic','system') or not isinstance(cfg['domains'],list) or not cfg['domains']:raise ValueError('Expected endpoint, nonempty domains list and auth=basic|system only. No credentials.')
- u=urlsplit(cfg['endpoint']); _=u.port
- if u.scheme!='https' or not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment or u.path in ('','/'):raise ValueError('Trusted HTTPS endpoint required')
- if not all(isinstance(s,str) and re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?',s.lower()) for s in cfg['domains']):raise ValueError('Use exact DNS domains')
+ href=canonical_href(cfg['endpoint'])
+ if urlsplit(href).path in ('','/'):raise ValueError('Trusted HTTPS endpoint required')
+ if not all(isinstance(s,str) and re.fullmatch(DOMAIN,s.lower()) for s in cfg['domains']):raise ValueError('Use exact DNS domains')
+ if any(len(s.lower())>252 for s in cfg['domains']):raise ValueError('Use exact DNS domains')
+ if len(set(s.lower() for s in cfg['domains']))>64:
+  raise ValueError('At most 64 distinct domains')
+ if len(href)>2048:
+  raise ValueError('Endpoint exceeds 2048 characters')
  return (json.dumps(cfg,ensure_ascii=False,sort_keys=True,separators=(',',':'))+'\n').encode()
 def build(dest,site=None):
  dest.parent.mkdir(parents=True,exist_ok=True);tmp=dest.with_suffix(dest.suffix+'.tmp'); data={n:(ROOT/'xpi'/n).read_bytes() for n in FILES};

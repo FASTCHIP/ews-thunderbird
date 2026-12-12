@@ -15,6 +15,61 @@
         "parameters": []
       },
       {
+        "name": "clearCache",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "localInventory",
+        "type": "function",
+        "async": true,
+        "parameters": []
+      },
+      {
+        "name": "forgetLocal",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "opts",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            },
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "forgetOrphan",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "opts",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            },
+            "optional": true
+          }
+        ]
+      },
+      {
         "name": "configure",
         "type": "function",
         "async": true,
@@ -101,6 +156,24 @@
       },
       {
         "name": "meetCreate",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "draft",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "personalCreate",
         "type": "function",
         "async": true,
         "parameters": [
@@ -339,6 +412,84 @@
             "additionalProperties": {
               "type": "any"
             }
+          }
+        ]
+      },
+      {
+        "name": "occPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "draft",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "occCancelPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "draft",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "occRecover",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "index",
+            "type": "integer"
+          },
+          {
+            "name": "date",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "occPending",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
           }
         ]
       }

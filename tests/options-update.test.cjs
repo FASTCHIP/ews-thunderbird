@@ -1,0 +1,197 @@
+// tests/options-update.test.cjs — страница настроек: обновление без потери фокуса и состояние кэша.
+// Продукт — xpi/options.js; поддельный DOM и поддельный browser.ewsReader, без Thunderbird.
+const {test}=require('node:test');const assert=require('node:assert/strict');
+const vm=require('node:vm');const fs=require('node:fs');const path=require('node:path');
+class El{
+  constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this._text='';this.events={};this.disabled=false;this.value='';this.id='';this.hidden=false;this.dataset={};this._parent=null;this.__root=false;this.onclick=null;}
+  // Как в DOM: свойства .parent у узла нет, есть parentNode и isConnected.
+  append(...xs){for(const x of xs){if(x._parent){if(doc&&doc.activeElement&&x.contains(doc.activeElement))doc.activeElement=null;x._parent.children=x._parent.children.filter(c=>c!==x);}x._parent=this;this.children.push(x);}}
+  contains(node){if(this===node)return true;return this.children.some(c=>c.contains(node));}
+  get parentNode(){return this._parent;}
+  get isConnected(){let n=this;while(n._parent)n=n._parent;return !!n.__root;}
+  replaceChildren(...xs){for(const c of this.children)c._parent=null;this.children=[];this._text='';this.append(...xs);}
+  remove(){if(this._parent){this._parent.children=this._parent.children.filter(c=>c!==this);this._parent=null;}}
+  get textContent(){return this._text||this.children.map(c=>c.textContent).join(' ');}
+  set textContent(v){this._text=String(v);for(const c of this.children)c._parent=null;this.children=[];}
+  addEventListener(t,f){(this.events[t]||=[]).push(f);}
+  removeEventListener(t,f){this.events[t]=(this.events[t]||[]).filter(x=>x!==f);}
+  click(){for(const f of this.events.click||[])f({target:this});if(this.onclick)this.onclick({target:this});}
+  focus(){doc.activeElement=this;}
+}
+const all=(el,out=[])=>{out.push(el);for(const c of el.children)all(c,out);return out;};
+const texts=el=>all(el).map(x=>x._text).filter(Boolean).join(' | ');
+const find=(el,pred)=>all(el).find(pred);
+let doc;
+function boot(inspect,api={},extra={}){
+  doc={activeElement:null};
+  const ids={};for(const id of ['settings','endpoint','domains','auth','save','mode','boxes','message',...(extra.ids||[])]){const e=new El(id==='settings'?'fieldset':id==='save'?'button':'div');e.id=id;e.__root=true;ids[id]=e;}
+  doc.getElementById=id=>ids[id]||null;
+  doc.createElement=t=>new El(t);
+  const calls={refresh:[],signIn:[],clearCache:[],configure:[],forgetLocal:[],forgetOrphan:[]};
+  const reader={inspect:async()=>inspect,
+    refresh:async k=>{calls.refresh.push(k);},
+    signIn:async k=>{calls.signIn.push(k);},
+    clearCache:async k=>{calls.clearCache.push(k);},
+    configure:async(...a)=>{calls.configure.push(a);},...api};
+  const timers=[];
+  const ctx=vm.createContext({document:doc,browser:{ewsReader:reader},setInterval:(f,ms)=>{timers.push({f,ms});return timers.length;},console,Date,confirm:extra.confirm});
+  vm.runInContext(fs.readFileSync(process.env.EWS_OPTIONS_JS||path.join(__dirname,'../xpi/options.js'),'utf8'),ctx);
+  return {ids,doc,calls,timers,tick:async()=>{await vm.runInContext('update()',ctx);}};
+}
+const CAL=(over={})=>({key:'ews-reader://mailbox/a',mail:'a@dept.invalid',auth:'system',status:'Синхронизировано',last:0,count:42,...over});
+const STATE=(over={})=>({cfg:{endpoint:'https://mail.dept.invalid/EWS/Exchange.asmx',domains:['dept.invalid'],auth:'system'},managed:false,error:'',writeWarning:'',calendars:[CAL()],...over});
+const settle=async(p=0)=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));await new Promise(r=>setTimeout(r,p));};
+
+test('три обновления не пересоздают строку и не уводят фокус с кнопки',async()=>{
+  const s=STATE();const h=boot(s);await settle();
+  const btn=find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Обновить');
+  assert.ok(btn,'кнопка «Обновить» построена');
+  btn.focus();assert.equal(h.doc.activeElement,btn);
+  await h.tick();await h.tick();await h.tick();
+  const again=find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Обновить');
+  assert.equal(again,btn,'тот же узел кнопки после трёх обновлений');
+  assert.ok(all(h.ids.boxes).includes(again),'узел остаётся в дереве страницы');
+  assert.equal(h.doc.activeElement,btn,'фокус остался на кнопке');
+});
+test('показан возраст локальной копии и окно синхронизации',async()=>{
+  const now=Date.now();const h=boot(STATE({calendars:[CAL({last:now-2*60000,refreshInterval:15})]}));await settle();
+  const t=texts(h.ids.boxes);
+  assert.match(t,/2 мин/,'возраст снимка в минутах');
+  assert.match(t,/15 мин/,'интервал синхронизации');
+});
+test('показаны ожидающие подтверждения операции и ошибка календаря',async()=>{
+  const h=boot(STATE({calendars:[CAL({pending:2,unverified:1,status:'Сеть, TLS или перенаправление: проверьте адрес и сертификат'})]}));await settle();
+  const t=texts(h.ids.boxes);
+  assert.match(t,/ожидают подтверждения: 2/);
+  assert.match(t,/проверьте адрес и сертификат/,'ошибка видна рядом с ящиком');
+});
+test('«Очистить локальную копию» вызывает api.clearCache и не трогает сервер',async()=>{
+  const h=boot(STATE({calendars:[CAL({count:7})]}));await settle();
+  const btn=find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Очистить локальную копию');
+  assert.ok(btn,'кнопка очистки есть');
+  btn.click();await settle();
+  assert.deepEqual(h.calls.clearCache,['ews-reader://mailbox/a']);
+  assert.deepEqual(h.calls.refresh,[],'очистка не запускает синхронизацию молча');
+});
+test('исчезнувший ящик убирает строку, остальные строки сохраняют узлы',async()=>{
+  const s=STATE({calendars:[CAL(),CAL({key:'ews-reader://mailbox/b',mail:'b@dept.invalid'})]});
+  const h=boot(s);await settle();
+  const rowB=find(h.ids.boxes,e=>e.tagName==='SECTION'&&e.textContent.includes('b@dept.invalid'));
+  const btnB=find(rowB,e=>e.tagName==='BUTTON');
+  s.calendars=[CAL({key:'ews-reader://mailbox/b',mail:'b@dept.invalid'})];
+  await h.tick();
+  const t=texts(h.ids.boxes);
+  assert.ok(!t.includes('a@dept.invalid'),'строка исчезнувшего ящика удалена');
+  assert.ok(all(h.ids.boxes).includes(rowB),'строка оставшегося ящика не пересоздана');
+  assert.ok(all(h.ids.boxes).includes(btnB),'её кнопка осталась на месте');
+});
+test('параметры, заданные организацией, не редактируются',async()=>{
+  const h=boot(STATE({managed:true}));await settle();
+  assert.equal(h.ids.settings.disabled,true);
+  assert.match(h.ids.mode.textContent,/администратор/i);
+});
+test('повторный вызов не наслаивается: параллельные обновления дают один запрос',async()=>{
+  let n=0;const h=boot(STATE(),{inspect:async()=>{n++;await new Promise(r=>setTimeout(r,5));return STATE();}});
+  await settle(20);
+  const before=n;await Promise.all([h.tick(),h.tick(),h.tick()]);await settle(10);
+  assert.equal(n-before,1,'во время работы update() второй проход не начинается');
+});
+const INV=(over={})=>({mailboxes:[{key:'ews-reader://mailbox/a',email:'a@dept.invalid',cacheBytes:2048,cacheAgeMs:5*60000,journalBytes:512,pending:1,unverified:0,journalError:false}],orphans:[],cacheDir:'/profile/ews-calendar-reader',...over});
+test('строка ящика показывает размер копии, журнала и ожидающие операции из инвентаря',async()=>{
+  const h=boot(STATE({calendars:[CAL()]}),{localInventory:async()=>INV()},{ids:['orphans']});await settle();
+  const t=texts(h.ids.boxes);
+  assert.match(t,/файл копии: 2 КБ/,'размер файла копии');
+  assert.match(t,/5 мин/,'возраст файла копии');
+  assert.match(t,/журнал отправки: 512 Б/);
+  assert.match(t,/ожидают подтверждения: 1/,'состояние журнала берётся из инвентаря, если inspect его не отдал');
+});
+test('«Удалить локальные данные»: отказ без подтверждения не удаляет и показывает причину',async()=>{
+  const err=Object.assign(new Error('Журнал содержит незавершённые операции: 1. Повтор без подтверждения запрещён.'),{name:'ExtensionError'});
+  const forget=async()=>{throw err;};
+  const h=boot(STATE(),{localInventory:async()=>INV(),forgetLocal:forget},{ids:['orphans'],confirm:()=>false});
+  await settle();
+  const btn=find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить локальные данные');
+  assert.ok(btn,'кнопка удаления локальных данных есть');
+  btn.click();await settle();
+  assert.match(h.ids.message.textContent,/Операция не выполнена/);
+  assert.match(h.ids.message.textContent,/незавершённые операции: 1/,'причина отказа видна пользователю');
+});
+test('«Удалить локальные данные»: явное подтверждение повторяет вызов с force',async()=>{
+  const seen=[];
+  const forget=async(k,o)=>{seen.push([k,o]);if(!o)throw Object.assign(new Error('Журнал содержит незавершённые операции: 2.'),{name:'ExtensionError'});};
+  const h=boot(STATE(),{localInventory:async()=>INV(),forgetLocal:forget},{ids:['orphans'],confirm:q=>{assert.match(q,/Удалить локальные данные вместе с журналом/);return true;}});
+  await settle();
+  find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить локальные данные').click();
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)),[['ews-reader://mailbox/a',null],['ews-reader://mailbox/a',{force:true}]],'второй вызов только после подтверждения и с force');
+  assert.equal(h.ids.message.textContent,'','успешное удаление не оставляет сообщения об ошибке');
+});
+test('лишние файлы показываются отдельно с возрастом и пометкой битого журнала',async()=>{
+  const inv=INV({orphans:[{file:'b'.repeat(64)+'.json',bytes:1024,ageMs:3*86400000,pending:0,unverified:0,error:false},
+    {file:'d'.repeat(64)+'.sendlog',bytes:64,ageMs:60000,pending:0,unverified:0,error:true}]});
+  const h=boot(STATE(),{localInventory:async()=>inv},{ids:['orphans']});await settle();
+  const t=texts(h.ids.orphans);
+  assert.match(t,/1 КБ/,'размер лишнего файла');
+  assert.match(t,/3 дн/,'возраст лишнего файла');
+  assert.match(t,/журнал повреждён/,'битый чужой журнал помечен');
+  assert.match(t,/Удалить файл/,'у лишнего файла есть отдельное удаление');
+  assert.ok(!texts(h.ids.boxes).includes('orphan'),'лишние файлы не попадают в список ящиков');
+});
+test('удаление лишнего файла вызывает forgetOrphan именно с этим именем',async()=>{
+  const file='b'.repeat(64)+'.json';
+  const inv=INV({orphans:[{file,bytes:10,ageMs:60000,pending:0,unverified:0,error:false}]});
+  const seen=[];
+  const h=boot(STATE(),{localInventory:async()=>inv,forgetOrphan:async n=>{seen.push(n);}},{ids:['orphans'],confirm:()=>false});
+  await settle();
+  find(h.ids.orphans,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить файл').click();await settle();
+  assert.deepEqual(seen,[file]);
+});
+test('пустой список лишних файлов даёт подсказку, а не пустой блок',async()=>{
+  const h=boot(STATE(),{localInventory:async()=>INV()},{ids:['orphans']});await settle();
+  assert.match(texts(h.ids.orphans),/Лишних файлов/);
+});
+test('строка лишнего файла не пересоздаётся при обновлениях и сохраняет фокус',async()=>{
+  const file='b'.repeat(64)+'.sendlog';
+  const inv=INV({orphans:[{file,bytes:10,ageMs:60000,pending:1,unverified:0,error:false}]});
+  const h=boot(STATE(),{localInventory:async()=>inv},{ids:['orphans']});await settle();
+  const btn=find(h.ids.orphans,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить файл');
+  btn.focus();await h.tick();await h.tick();
+  const again=find(h.ids.orphans,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить файл');
+  assert.equal(again,btn,'кнопка лишнего файла остаётся тем же узлом');
+  assert.equal(h.doc.activeElement,btn,'фокус не сброшен');
+  assert.match(texts(h.ids.orphans),/ожидают подтверждения: 1/);
+});
+test('обновление без смены порядка не переставляет строки и не снимает фокус',async()=>{
+  // Регрессия: обращение к r.el.parent вместо parentNode в реальном DOM всегда undefined,
+  // поэтому строка переставлялась на каждом тике и фокус терялся (фейковый DOM это скрывал).
+  const h=boot(STATE({calendars:[CAL(),CAL({key:'ews-reader://mailbox/b',mail:'b@dept.invalid'})]}));await settle();
+  const btn=find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить локальные данные');
+  btn.focus();
+  await h.tick();await h.tick();await h.tick();
+  assert.equal(h.doc.activeElement,btn,'фокус остаётся на кнопке при неизменном порядке');
+});
+test('смена порядка ящиков переставляет строки и возвращает фокус на прежнюю кнопку',async()=>{
+  const s=STATE({calendars:[CAL(),CAL({key:'ews-reader://mailbox/b',mail:'b@dept.invalid'})]});
+  const h=boot(s);await settle();
+  const rowA=find(h.ids.boxes,e=>e.tagName==='SECTION'&&e.textContent.includes('a@dept.invalid'));
+  const btn=find(rowA,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить локальные данные');
+  btn.focus();
+  s.calendars=[s.calendars[1],s.calendars[0]];
+  await h.tick();
+  const first=h.ids.boxes.children[0];
+  assert.ok(first.textContent.includes('b@dept.invalid'),'первым идёт ящик b');
+  assert.equal(h.doc.activeElement,btn,'фокус возвращён на ту же кнопку после перестановки');
+});
+test('покрытие по датам: полное, частичное и неизвестное различаются',async()=>{
+  const from=Date.parse('2026-11-12T00:00:00Z'),to=Date.parse('2027-12-12T00:00:00Z');
+  let h=boot(STATE({calendars:[CAL({coverage:{from,to,covered:[{from,to}],complete:true,calls:12}})]}));await settle();
+  let t=texts(h.ids.boxes);
+  assert.match(t,/покрытие по датам: 12\.11\.2026 — 12\.12\.2027/);
+  assert.match(t,/загружено полностью/);
+  h=boot(STATE({calendars:[CAL({coverage:{from,to,covered:[{from,to:from+86400000},{from:to-86400000,to}],complete:false,calls:9}})]}));await settle();
+  t=texts(h.ids.boxes);
+  assert.match(t,/загружено частично \(2 из 9 запросов\)/);
+  h=boot(STATE({calendars:[CAL()]}));await settle();
+  t=texts(h.ids.boxes);
+  assert.match(t,/покрытие по датам: неизвестно \(период не загружался\)/);
+});

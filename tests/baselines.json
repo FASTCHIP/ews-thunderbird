@@ -1,0 +1,293 @@
+{
+ "schema": 1,
+ "addonId": "ews-calendar@client.local",
+ "note": "Локальные исторические эталоны; хеши измерены по dist/. Официальный дистрибутив Thunderbird и кандидат передаются явными путями и в файл не вписываются.",
+ "releases": {
+  "0.2.0": {
+   "file": "dist/ews-calendar-0.2.0.xpi",
+   "version": "0.2.0",
+   "tb": "140",
+   "presetPatch": true,
+   "sha256": "fc506702ef6b93ce626a8317afc03dfd3e422e8600ab048535c727247131332c",
+   "capabilities": [
+    "reader",
+    "preset"
+   ],
+   "successors": [
+    "0.3.0"
+   ]
+  },
+  "0.3.0": {
+   "file": "dist/ews-calendar-0.3.0.xpi",
+   "version": "0.3.0",
+   "tb": "140",
+   "presetPatch": true,
+   "sha256": "c95be5d343bdaf9faa7ee6c5fe1aeb9eab87aeb1bec5756a7402b030af3c00b8",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "preset"
+   ],
+   "successors": [
+    "0.4.0"
+   ]
+  },
+  "0.4.0": {
+   "file": "dist/ews-calendar-0.4.0.xpi",
+   "version": "0.4.0",
+   "tb": "140",
+   "presetPatch": true,
+   "sha256": "4a82ffc999c37fa80a6808ade71bbd10710c8dcf5b45032378a993e01b5547a4",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "preset"
+   ],
+   "successors": [
+    "0.5.0"
+   ]
+  },
+  "0.5.0": {
+   "file": "dist/ews-calendar-0.5.0.xpi",
+   "version": "0.5.0",
+   "tb": "140",
+   "presetPatch": true,
+   "sha256": "76dd119da2a6022da1412e5d99e77babacb8c9c828d53f18246a5d10b6fe4428",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "preset"
+   ],
+   "successors": [
+    "0.6.0"
+   ]
+  },
+  "0.6.0": {
+   "file": "dist/ews-calendar-0.6.0.xpi",
+   "version": "0.6.0",
+   "tb": "140",
+   "presetPatch": true,
+   "sha256": "4f24253583a5543b1df797dbf9a1c73d8e4be475d48ca78279ced53ec11f1d2d",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.1"
+   ]
+  },
+  "0.6.1": {
+   "file": "dist/ews-calendar-0.6.1.xpi",
+   "version": "0.6.1",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "513cfda2c0806320020f8ea467645092ee462dace4a27f1f753e32ca649f4047",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.2"
+   ]
+  },
+  "0.6.2": {
+   "file": "dist/ews-calendar-0.6.2.xpi",
+   "version": "0.6.2",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "1bc162dc34586801c45aea18067ab1b4c82cea89ee395b240023d7c126ac19ad",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.3"
+   ]
+  },
+  "0.6.3": {
+   "file": "dist/ews-calendar-0.6.3.xpi",
+   "version": "0.6.3",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "577fcc46c5a0254ed587e4ee2679862670bd5cb58bf64b6e604370a09e0bd0d2",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.4"
+   ]
+  },
+  "0.6.4": {
+   "file": "dist/ews-calendar-0.6.4.xpi",
+   "version": "0.6.4",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "19d231a8e7464be63f8ac0bfa7727d9f087e9b808e765550155c8142ff0caf40",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.5"
+   ]
+  },
+  "0.6.5": {
+   "file": "dist/ews-calendar-0.6.5.xpi",
+   "version": "0.6.5",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "96fd20340dcff905a490fe935a770d432273d911d2b4705a7788db99ce154c32",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.6",
+    "0.6.7"
+   ]
+  },
+  "0.6.6": {
+   "file": "dist/ews-calendar-0.6.6.xpi",
+   "version": "0.6.6",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "19a959dc594dbe3646c84c197af9662827696d03ed8d02572c81d292e879a160",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "0.6.7"
+   ]
+  },
+  "0.6.7": {
+   "file": "dist/ews-calendar-0.6.7.xpi",
+   "version": "0.6.7",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "65f1df7031e4399d88d179f1eaf8b6f0751c093e9acdc60465abb8b88f3d1236",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
+    "candidate"
+   ]
+  },
+  "0.6.1-tb158": {
+   "file": "dist/ews-calendar-0.6.1-tb158.xpi",
+   "version": "0.6.1",
+   "tb": "158",
+   "presetPatch": false,
+   "sha256": "99ca89674eb99e97ec8f41ac950bcd0b04144c530f4e371227afe70363fa3a82",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": []
+  },
+  "0.6.2-tb158": {
+   "file": "dist/ews-calendar-0.6.2-tb158.xpi",
+   "version": "0.6.2",
+   "tb": "158",
+   "presetPatch": false,
+   "sha256": "712f90bd93fad656eb8d3036852338a21b036d2e20ba6627b411f8d68db54a05",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": []
+  },
+  "0.6.3-tb158": {
+   "file": "dist/ews-calendar-0.6.3-tb158.xpi",
+   "version": "0.6.3",
+   "tb": "158",
+   "presetPatch": false,
+   "sha256": "49afbed3970cd06bd32552504b0266eb16ca9a24bbce9a9fcf82fb70938d0cfa",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": []
+  }
+ },
+ "lines": {
+  "140": {
+   "min": "0.2.0"
+  },
+  "158": {
+   "min": "0.6.1"
+  }
+ },
+ "fixtures": {
+  "audited-0.1.0": {
+   "file": "dist/ews-calendar.xpi",
+   "version": "0.1.0",
+   "tb": "140",
+   "sha256": "9b451c61f07544a1afe0bb7e2d461b83192cddd32f05ee4589dac15fc266cb3c",
+   "capabilities": [
+    "reader"
+   ],
+   "successors": [],
+   "note": "Аудитная фикстура пилота M0 (dist/ews-calendar.xpi), не релиз: используется в preset-ветке и как исторический вход. Не входит в линию 140/158."
+  }
+ },
+ "candidate": {
+  "file": null,
+  "version": null,
+  "note": "локальная сборка кандидата передаётся явным --candidate; хеш не хранится"
+ },
+ "seed": {
+  "installer": null,
+  "sha256": null,
+  "note": "официальный ESR-инсталлятор передаётся явным --seed-installer; хеш в репозиторий не вписывается"
+ }
+}

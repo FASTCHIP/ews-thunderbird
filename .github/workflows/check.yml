@@ -1,0 +1,46 @@
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Unit tests (JS)
+        run: node --test
+      - name: Disposable stand roots (unit)
+        run: |
+          python tests/test_stand_root.py
+          python tests/test_stand_cleanup.py
+          python tests/test_stand_lifecycle.py
+      - name: Packaging tests
+        run: python tests/test_xpi_targets.py
+      - name: API schema coverage
+        run: python tests/test_api_schema.py
+      - name: Release registry (source-only checks)
+        run: python tests/test_release_upgrade.py TestCapabilities TestSuccessors TestLines TestCandidate TestSourceRegression
+      # Historical XPIs are local-only; see docs/BASELINES-RU.md.
+      - name: Historical archive verification (requires complete local kit)
+        if: ${{ hashFiles('dist/*.xpi') != '' }}
+        run: |
+          python tests/check_baselines.py --json
+          python tests/test_release_gates.py
+          python tests/test_release_upgrade.py
+      - name: Reproducible build
+        run: |
+          python scripts/build_xpi.py --out "$RUNNER_TEMP/a.xpi"
+          python scripts/build_xpi.py --out "$RUNNER_TEMP/b.xpi"
+          cmp "$RUNNER_TEMP/a.xpi" "$RUNNER_TEMP/b.xpi"
+      - name: Whitespace
+        run: git diff --check
+# Живые тесты Thunderbird (xpi_live.py, tb_compat_probe.py) здесь не запускаются:
+# им нужен проверенный дистрибутив и одноразовый профиль, а не общий стенд CI.
