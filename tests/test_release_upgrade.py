@@ -15,7 +15,7 @@ from release_registry import (BaselineError, capabilities, check_all, check_fixt
 
 BL = json.loads((ROOT / 'tests' / 'baselines.json').read_text(encoding='utf8'))
 AID = BL['addonId']
-TMP = os.environ.get('TMPDIR') or os.environ.get('TEMP')
+TMP = os.environ.get('TMPDIR') or os.environ.get('TEMP') or tempfile.gettempdir()
 
 
 def _zip(tmp, aid=AID, ver='0.6.8'):
