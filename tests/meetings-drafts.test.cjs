@@ -4,7 +4,7 @@ const vm=require('node:vm');const fs=require('node:fs');const path=require('node
 const tick=()=>new Promise(r=>setTimeout(r,0));
 function harness(opts={}){
   const els=new Map();
-  function el(id){return{value:'',textContent:'',hidden:false,disabled:false,open:false,checked:false,dataset:{},children:[],selectedOptions:[],tBodies:[{replaceChildren(){}}],append(...n){this.children.push(...n)},replaceChildren(...n){this.children=n},setAttribute(){},addEventListener(n,f){this['on'+n]=f},querySelectorAll(){return[]},classList:{toggle(){}},focus(){},reset(){if(['subject','body','location','required','optional','resources'].includes(id))this.value=''}}}
+  function el(id){return{value:'',textContent:'',hidden:false,disabled:false,open:false,checked:false,dataset:{},children:[],selectedOptions:[],tBodies:[{replaceChildren(){}}],append(...n){this.children.push(...n)},replaceChildren(...n){this.children=n},setAttribute(){},addEventListener(n,f){const prev=this['on'+n];this['on'+n]=prev?function(e){const a=prev.call(this,e),b=f.call(this,e);if(a&&typeof a.then==='function')return a;if(b&&typeof b.then==='function')return b;return b!==undefined?b:a}:f},querySelectorAll(){return[]},classList:{toggle(){}},focus(){},reset(){if(['subject','body','location','required','optional','resources'].includes(id))this.value=''}}}
   function $(id){if(!els.has(id)){const e=el(id);if(id==='newForm')e.reset=()=>{for(const f of ['subject','body','location','required','optional','resources']){const x=els.get(f);if(x)x.value=''}};els.set(id,e)}return els.get(id)}
   const document={createElement:()=>el(),querySelectorAll:()=>[],getElementById:$};
   const calls={availability:0,plannedCreate:0,meetCreate:0,meetConfirm:0,meetList:0};

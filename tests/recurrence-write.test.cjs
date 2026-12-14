@@ -58,9 +58,10 @@ test('OccurrenceReadRequest: GetItem по OccurrenceItemId с полями се�
 
 /* ── изменение одного экземпляра ────────────────────────────────────────── */
 
-test('Перенос одного экземпляра: UpdateItem только Start/End, аудитория явная',()=>{
+test('Перенос одного экземпляра: UpdateItem только Start/End, аудитория явная, без слепой перезаписи',()=>{
   const x = M.occurrenceChange('m1','c1',2,{start:'2026-12-08T11:00:00.000Z',end:'2026-12-08T11:30:00.000Z'},'SendToAllAndSaveCopy');
-  a.match(x, /<m:UpdateItem ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="SendToAllAndSaveCopy">/);
+  a.match(x, /<m:UpdateItem ConflictResolution="NeverOverwrite" SendMeetingInvitationsOrCancellations="SendToAllAndSaveCopy">/);
+  a.doesNotMatch(x, /AlwaysOverwrite/);
   a.ok(x.includes('<t:OccurrenceItemId RecurringMasterId="m1" ChangeKey="c1" InstanceIndex="2"/>'));
   a.ok(x.includes('<t:FieldURI FieldURI="calendar:Start"/><t:CalendarItem><t:Start>2026-12-08T11:00:00.000Z</t:Start>'));
   a.ok(x.includes('<t:FieldURI FieldURI="calendar:End"/><t:CalendarItem><t:End>2026-12-08T11:30:00.000Z</t:End>'));

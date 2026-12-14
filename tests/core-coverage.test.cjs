@@ -13,9 +13,9 @@ const DAY=86400000;
 const EDGE=Math.floor(Date.parse('2026-12-12T12:00:00.000Z')/DAY)*DAY;
 const START=EDGE-30*DAY,END=EDGE+366*DAY;
 
-function load(){
+function load(source=SRC){
   const ctx=vm.createContext({Intl,URL,console,EwsZones:{}});
-  vm.runInContext(SRC,ctx,{filename:'core.js'});
+  vm.runInContext(source,ctx,{filename:'core.js'});
   return ctx.Ews;
 }
 const Ews=load();
@@ -111,4 +111,75 @@ test('дробление окна сохраняет и покрытие, и с�
   a.equal(snap.coverage.covered[0].from,START);a.equal(snap.coverage.covered[0].to,END);
   a.equal(snap.coverage.complete,true);
   a.equal(snap.coverage.calls,3);
+});
+
+const optionsSource=fs.readFileSync('xpi/options.js','utf8');
+const detail=vm.runInNewContext(optionsSource+'\n;detail',{
+  document:{getElementById:()=>null},browser:{ewsReader:{inspect:async()=>({})}},setInterval:()=>{},
+},{filename:'xpi/options.js'});
+
+async function assertGap(source){
+  const ews=load(source);
+  const left={from:EDGE,to:EDGE+DAY};
+  const gap={from:left.to,to:EDGE+2*DAY};
+  const right={from:gap.to,to:EDGE+3*DAY};
+  const read=(s,range,previousCoverage)=>ews.snapshot({call:s.call,parser:s.parser,
+    email:'a@dept.invalid',...range,maxCalls:1,previousCoverage});
+  const findAt=range=>(from,to)=>{a.deepEqual({from,to},range);return [];};
+  const leftServer=server({find:findAt(left)});
+  const first=await read(leftServer,left);
+  const rightServer=server({find:findAt(right)});
+  const second=await read(rightServer,right,first.coverage);
+  for(const s of [leftServer,rightServer])a.deepEqual(s.reqs,['GetFolder','FindItem']);
+  a.deepEqual(structuredClone(first.coverage.covered),[left]);
+  a.deepEqual(structuredClone(second.coverage.covered),[left,right],'Непрочитанный промежуток не склеивается');
+  a.equal(ews.coveredRange(second.coverage,left.from,left.to),true);
+  a.equal(ews.coveredRange(second.coverage,right.from,right.to),true);
+
+  // complete в снимке относится к его текущему подокну. Для всего периода
+  // вычисляем полноту из реально накопленных интервалов и проверяем рендерер.
+  const render=snapshot=>{
+    const coverage={...snapshot.coverage,from:left.from,to:right.to,
+      complete:ews.coveredRange(snapshot.coverage,left.from,right.to)};
+    return detail({coverage,count:snapshot.rows.length},null,'Проверка',false);
+  };
+  const limited=server({find:findAt(gap),meta:()=>({last:'false'})});
+  await a.rejects(read(limited,gap,second.coverage),{code:'ViewLimit'});
+  a.deepEqual(limited.reqs,['GetFolder','FindItem']);
+  a.deepEqual(structuredClone(second.coverage.covered),[left,right]);
+  a.match(render(second),/Период не загружен полностью/);
+  a.doesNotMatch(render(second),/Нет событий/);
+  a.equal(ews.coveredRange(second.coverage,gap.from,gap.to),false);
+
+  const filled=server({find:findAt(gap)});
+  const third=await read(filled,gap,second.coverage);
+  a.deepEqual(filled.reqs,['GetFolder','FindItem']);
+  a.deepEqual(structuredClone(third.coverage.covered),[{from:left.from,to:right.to}]);
+  a.match(render(third),/Нет событий/);
+}
+
+test('пробел между прочитанными интервалами исключает «Нет событий» до дочитывания',()=>assertGap(SRC));
+
+test('негативный контроль: склейка через пробел выдаёт неверное покрытие',async()=>{
+  const check='if(last&&s.from<=last.to)';
+  a.equal(SRC.split(check).length,2);
+  const mutant=SRC.replace(check,'if(last)');
+  await a.rejects(assertGap(mutant),{
+    code:'ERR_ASSERTION',message:/^Непрочитанный промежуток не склеивается/,
+    actual:[{from:EDGE,to:EDGE+3*DAY}],
+    expected:[{from:EDGE,to:EDGE+DAY},{from:EDGE+2*DAY,to:EDGE+3*DAY}],
+  });
+});
+
+test('негативный контроль: проверка только внешних границ ошибочно показывает «Нет событий»',async()=>{
+  const check='return coverage.covered.some(c=>c&&Number.isFinite(c.from)&&Number.isFinite(c.to)&&c.from<=a&&b<=c.to);';
+  a.equal(SRC.split(check).length,2);
+  const mutant=SRC.replace(check,
+    'return coverage.covered.some(c=>c.from<=a)&&coverage.covered.some(c=>b<=c.to);');
+  await a.rejects(assertGap(mutant),error=>{
+    a.equal(error.code,'ERR_ASSERTION');
+    a.equal(error.operator,'match');
+    a.match(error.actual,/Нет событий/);
+    return true;
+  });
 });

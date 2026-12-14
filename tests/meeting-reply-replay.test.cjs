@@ -15,7 +15,7 @@ function boot(cfg={}){
   class Fault extends Error{constructor(code){super(code);this.code=code;}}
   const W={response:{accept:'Accepted',tentative:'Tentative',decline:'Declined'},
     address:x=>String(x).toLowerCase(),messageId:x=>'<'+x+'>',
-    reply:(a,id,ck)=>'reply:'+a+':'+id+':'+ck,
+    reply:(a,id,ck)=>'reply:'+a+':'+id+':'+ck,proposal:v=>v,comment:v=>String(v===undefined?'':v).trim(),
     folderRequest:(f,o)=>f+'|'+(o||''),
     parseFolder:()=>'cal-primary',
     detailsRequest:(id,kind)=>({id,kind}),

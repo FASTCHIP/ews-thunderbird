@@ -51,6 +51,22 @@ var Recurrence = (() => {
     }
     return r;
   }
+  function build(pattern) {
+    const r = check(pattern), {type,interval} = pattern;
+    if(!['Daily','Weekly','AbsoluteMonthly'].includes(type)) fail('InvalidPattern');
+    const tag = (name, value) => `<t:${name}>${value}</t:${name}>`;
+    let rule = tag('Interval', interval);
+    if(type === 'Weekly') {
+      if(pattern.days.includes(undefined)) fail('InvalidPattern');
+      // Имя элемента EWS совпадает с тем, которое читает MeetingWire.
+      rule += tag('DaysOfWeek', pattern.days.join(' ')) + tag('FirstDayOfWeek', pattern.firstDay);
+    } else if(type === 'AbsoluteMonthly') rule += tag('DayOfMonth', pattern.dayOfMonth);
+    const start = tag('StartDate', r.start);
+    const bounds = r.kind === 'none' ? tag('NoEndRecurrence', start) : r.kind === 'count'
+      ? tag('NumberedRecurrence', start + tag('NumberOfOccurrences', r.count))
+      : tag('EndDateRecurrence', start + tag('EndDate', r.end));
+    return tag('Recurrence', tag(type + 'Recurrence', rule) + bounds);
+  }
   /* Развёртывание серии по календарным датам. index — номер экземпляра во всей серии,
      начиная с 1; пропущенный календарём месяц/год (31-е, 29 февраля) номер не занимает. */
   function expand(pattern, from, to) {
@@ -150,5 +166,5 @@ var Recurrence = (() => {
       return { date:o.date, index:o.index, start:t.iso, end:new Date(Date.parse(t.iso) + (me - ms)).toISOString(), ambiguous:t.ambiguous };
     });
   }
-  return { expand, localToUtc, utcToWall, seriesSlots };
+  return { check, build, expand, localToUtc, utcToWall, seriesSlots };
 })();

@@ -6,17 +6,18 @@ remove_stand(dry_run=False) или sanitize_stand(dry_run=False).
 
 Публичный контракт: MARKER, PREFIXES, PROJECT, marker_payload, write_marker,
 read_marker, is_stand_root, check_root, plan_cleanup, cleanup, forbidden_roots,
-active_profile_locks, remove_stand, sanitize_stand, expired_stands,
+active_profile_locks, probe_windows_profile_lock, remove_stand, sanitize_stand, expired_stands,
 pending_cleanup_note.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import ntpath
 import os
 import shutil
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 MARKER = '.ews-stand.json'
 PREFIXES = ('xpi-e2e-', 'compat-')
@@ -289,6 +290,147 @@ def _own_stand(root, session) -> tuple[dict | None, list[str]]:
     if not isinstance(session, str) or not session or marker.get('session') != session:
         return None, ['маркер принадлежит другой сессии']
     return marker, []
+
+
+def _lock_probe_root(root) -> Path:
+    root = Path(root)
+
+    def validate(path: Path) -> None:
+        if path.anchor and not (path.is_absolute() and (
+                path.anchor == '/' or (len(path.drive) == 2 and path.drive[0].isascii()
+                                       and path.drive[0].isalpha() and path.drive[1] == ':'))):
+            raise ValueError('нужен локальный путь без UNC или префикса устройства')
+        is_reserved = getattr(ntpath, 'isreserved', lambda part: PureWindowsPath(part).is_reserved())
+        if any(part.endswith(('.', ' ')) or is_reserved(part)
+               or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in part)
+               for part in path.parts[bool(path.anchor):]):
+            raise ValueError('небезопасное имя в пути к стенду')
+
+    validate(root)  # До преобразования в абсолютный путь, которое может свернуть '..'.
+    absolute = root.absolute()
+    validate(absolute)
+    return absolute
+
+
+def _lock_probe_stat(path: Path, *, directory: bool = False) -> os.stat_result:
+    st = path.lstat()
+    if (getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not (stat.S_ISDIR if directory else stat.S_ISREG)(st.st_mode)
+            or (not directory and st.st_nlink > 1)):
+        raise ValueError(f'{path.name}: неподходящий тип, symlink/junction или hardlink')
+    return st
+
+
+def _lock_probe_version(st: os.stat_result) -> tuple:
+    return st.st_dev, st.st_ino, st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _lock_probe_exact(parent: Path, name: str) -> Path:
+    with os.scandir(parent) as entries:
+        if not any(entry.name == name for entry in entries):
+            raise ValueError(f'не найдено точное имя {name}')
+    return parent / name
+
+
+def _lock_probe_marker(root: Path, session: str) -> tuple:
+    path = _lock_probe_exact(root, MARKER)
+    before = _lock_probe_version(_lock_probe_stat(path))
+    data = path.read_bytes()
+    if before != _lock_probe_version(_lock_probe_stat(path)):
+        raise ValueError('маркер изменился при диагностике')
+    marker = json.loads(data.decode('utf-8'))
+    if not isinstance(marker, dict) or marker.get('project') != PROJECT or marker.get('session') != session:
+        raise ValueError('маркер не принадлежит указанной сессии стенда')
+    return before, data
+
+
+def _windows_exclusive_lock_open(path: Path, expected: os.stat_result) -> bool:
+    """True — конфликт совместного доступа, False — открыли и закрыли файл."""
+    try:
+        from _winapi import CloseHandle, CreateFile
+        from msvcrt import open_osfhandle
+    except ImportError as exc:
+        raise ValueError('проверка совместного доступа Windows недоступна') from exc
+
+    try:
+        # GENERIC_READ, share=0, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+        handle = CreateFile(str(path), 0x80000000, 0, 0, 3, 0x00200000, 0)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 32:  # ERROR_SHARING_VIOLATION, не ERROR_ACCESS_DENIED
+            return True
+        raise
+    try:
+        fd = open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        CloseHandle(handle)
+        raise
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_size != 0 or st.st_nlink != 1
+                or getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not os.path.samestat(st, expected)):
+            raise ValueError('открытый файл не совпадает с проверенным пустым parent.lock')
+    finally:
+        os.close(fd)  # open_osfhandle передал владение дескриптором Windows.
+    return False
+
+
+def probe_windows_profile_lock(root, session, *, enabled: bool = False) -> dict:
+    """Только по явному запросу проверить существующий пустой profile/parent.lock.
+
+    held=True означает конфликт совместного доступа, но не указывает владельца;
+    False — эксклюзивное открытие удалось в момент проверки; None — отказ.
+    Повторные проверки выявляют наблюдаемые изменения, но не исключают TOCTOU
+    (например, подмену с возвратом между проверками). Это не разрешение на очистку:
+    перед очисткой нужно независимо подтвердить выход процесса Thunderbird.
+    Функция ничего не создаёт, не удаляет и не меняет политику очистки.
+    """
+    def refused(*reasons: str) -> dict:
+        return {'held': None, 'refused': list(reasons)}
+
+    if enabled is not True:
+        return refused('диагностика не включена')
+    if os.name != 'nt':
+        return refused('проверка совместного доступа Windows недоступна')
+    if not isinstance(session, str) or not session:
+        return refused('нужна непустая сессия стенда')
+
+    try:
+        root = _lock_probe_root(root)
+
+        def ancestry() -> tuple:
+            # Сверху вниз, чтобы не обращаться внутрь обнаруженной ссылки.
+            return tuple((st.st_dev, st.st_ino) for st in (
+                _lock_probe_stat(p, directory=True) for p in (*reversed(root.parents), root)))
+
+        parents = ancestry()
+        marker = _lock_probe_marker(root, session)
+        reasons = check_root(root, require_app=False)
+        if reasons:
+            return refused(*reasons)
+        if ancestry() != parents:
+            return refused('каталог изменился при диагностике')
+        profile = _lock_probe_exact(root, 'profile')
+        profile_stat = _lock_probe_stat(profile, directory=True)
+        lock = _lock_probe_exact(profile, 'parent.lock')
+        lock_stat = _lock_probe_stat(lock)
+        if lock_stat.st_size != 0:
+            return refused('parent.lock не пуст')
+        if _lock_probe_marker(root, session) != marker:
+            return refused('маркер изменился при диагностике')
+
+        held = _windows_exclusive_lock_open(lock, lock_stat)
+
+        if ancestry() != parents or not os.path.samestat(
+                profile_stat, _lock_probe_stat(_lock_probe_exact(root, 'profile'), directory=True)):
+            return refused('каталог изменился при диагностике')
+        if _lock_probe_version(_lock_probe_stat(_lock_probe_exact(profile, 'parent.lock'))) != _lock_probe_version(lock_stat):
+            return refused('parent.lock изменился при диагностике')
+        if _lock_probe_marker(root, session) != marker:
+            return refused('маркер изменился при диагностике')
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        return refused(f'{type(exc).__name__}: {exc}')
+    return {'held': held, 'refused': []}
 
 
 def remove_stand(root, session, dry_run: bool = True) -> dict:

@@ -12,7 +12,27 @@
         "name": "inspect",
         "type": "function",
         "async": true,
-        "parameters": []
+        "parameters": [],
+        "returns": {
+          "type": "object",
+          "additionalProperties": {"type": "any"},
+          "properties": {
+            "calendars": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": {"type": "any"},
+                "properties": {
+                  "lastCheckedAt": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Время завершения последней попытки чтения в миллисекундах Unix, включая неудачную; 0, если попыток ещё не было. Не заменяет last — время публикации копии."
+                  }
+                }
+              }
+            }
+          }
+        }
       },
       {
         "name": "clearCache",
@@ -92,12 +112,47 @@
         "name": "refresh",
         "type": "function",
         "async": true,
+        "description": "Без mode возвращает номер новой публикации либо отклоняет вызов, если её нет. В режиме outcome поле at — время обработки попытки обновления в миллисекундах Unix, а не доказательство завершённого чтения.",
         "parameters": [
           {
             "name": "key",
             "type": "string"
+          },
+          {
+            "name": "mode",
+            "type": "string",
+            "enum": ["outcome"],
+            "optional": true
           }
-        ]
+        ],
+        "returns": {
+          "choices": [
+            {"type": "integer", "minimum": 1},
+            {
+              "type": "object",
+              "properties": {
+                "outcome": {"type": "string", "enum": ["published", "unchanged"], "description": "published — опубликована новая копия; unchanged — чтение завершилось без изменений в копии."},
+                "at": {"type": "number", "minimum": 0, "description": "Время завершения обработки попытки обновления в миллисекундах Unix."}
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "outcome": {"type": "string", "enum": ["deferred"], "description": "Обновление отложено или не состоялось по указанной причине."},
+                "at": {"type": "number", "minimum": 0, "description": "Время формирования результата об отсрочке в миллисекундах Unix, а не время завершения чтения."},
+                "reason": {"type": "string", "enum": ["paused", "backoff", "offline", "auth", "closed", "not-started"], "description": "Допустимые значения: paused, backoff, offline, auth, closed, not-started. Незнакомое значение вызывающий код не различает и обрабатывает как общую отсрочку."}
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "outcome": {"type": "string", "enum": ["error"], "description": "Ошибка обновления, в том числе до начала чтения."},
+                "at": {"type": "number", "minimum": 0, "description": "Время обработки попытки обновления в миллисекундах Unix, а не доказательство завершённого чтения. При ошибке до начала чтения lastCheckedAt остаётся прежним."},
+                "reason": {"type": "string", "pattern": "^(?:Error[A-Za-z0-9]{1,72}|HTTP[0-9]{3}|[A-Z][A-Za-z]{1,35})$", "description": "Код Fault; Network, если допустимый код недоступен. Вызывающий код не различает коды ошибок."}
+              }
+            }
+          ]
+        }
       },
       {
         "name": "signIn",
@@ -140,7 +195,60 @@
         ]
       },
       {
+        "name": "meetAttachment",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "itemId",
+            "type": "string"
+          },
+          {
+            "name": "attachmentId",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetAttachmentMail",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "internetId",
+            "type": "string"
+          },
+          {
+            "name": "attachmentId",
+            "type": "string"
+          }
+        ]
+      },
+      {
         "name": "meetMail",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "account",
+            "type": "string"
+          },
+          {
+            "name": "message",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "meetProposalMail",
         "type": "function",
         "async": true,
         "parameters": [
@@ -209,6 +317,19 @@
           {
             "name": "action",
             "type": "string"
+          },
+          {
+            "name": "proposal",
+            "type": "object",
+            "optional": true,
+            "additionalProperties": {
+              "type": "any"
+            }
+          },
+          {
+            "name": "comment",
+            "type": "string",
+            "optional": true
           }
         ]
       },
@@ -246,6 +367,11 @@
           {
             "name": "query",
             "type": "string"
+          },
+          {
+            "name": "source",
+            "type": "string",
+            "optional": true
           }
         ]
       },
@@ -309,6 +435,13 @@
             "additionalProperties": {
               "type": "any"
             }
+          },
+          {
+            "name": "includeWorkingHours",
+            "default": false,
+            "type": "boolean",
+            "optional": true,
+            "description": "Запрашивать рабочие часы участников вместе с данными о занятости."
           }
         ]
       },
@@ -359,6 +492,111 @@
           },
           {
             "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "orgMasterPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "stamp",
+            "type": "string"
+          },
+          {
+            "name": "input",
+            "type": "object",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "orgMasterConfirm",
+        "type": "function",
+        "async": true,
+        "description": "Подтверждает изменение всей серии, в том числе изменение состава всей серии, по токену предпросмотра. В Thunderbird 163 и новее отклоняется с кодом BETA_READONLY до обращения к контроллеру.",
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36,
+            "description": "Одноразовый токен из orgMasterPreview или orgMasterRosterPreview: 36-символьный UUID (8-4-4-4-12, латинские шестнадцатеричные цифры). Не может состоять только из пробелов или содержать управляющие символы U+0000–U+001F, U+007F–U+009F либо непарные суррогаты."
+          }
+        ],
+        "returns": {
+          "type": "object",
+          "description": "Если результат изменения серии не удалось установить, вызов отклоняется с кодом OrganizerUncertain: проверьте состояние серии без повторной отправки. Токен при отказе не возвращается.",
+          "properties": {
+            "accepted": {
+              "type": "boolean",
+              "description": "Операция принята Exchange или её принятие уже зафиксировано в журнале."
+            },
+            "verified": {
+              "type": "boolean",
+              "description": "Результат подтверждён чтением Exchange. Значение false не подтверждает итог и не разрешает повторную отправку."
+            },
+            "duplicate": {
+              "type": "boolean",
+              "description": "Операция уже принята ранее; повторной отправки не было."
+            }
+          }
+        }
+      },
+      {
+        "name": "orgMasterRosterPreview",
+        "type": "function",
+        "async": true,
+        "description": "Возвращает предпросмотр изменения состава всей серии с токеном, без записи в Exchange. При отказе токен не возвращается.",
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string",
+            "description": "Ключ привязки календаря."
+          },
+          {
+            "name": "id",
+            "type": "string",
+            "description": "Идентификатор встречи в серии."
+          },
+          {
+            "name": "stamp",
+            "type": "string",
+            "description": "Версия мастера серии из orgInspect."
+          },
+          {
+            "name": "input",
+            "type": "object",
+            "description": "Новый состав (members: required, optional, resources). Необязательные поля: notifyAll (уведомить всех), subject (тема), location (место).",
+            "additionalProperties": {
+              "type": "any"
+            }
+          }
+        ]
+      },
+      {
+        "name": "orgProposalPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "internetId",
             "type": "string"
           }
         ]

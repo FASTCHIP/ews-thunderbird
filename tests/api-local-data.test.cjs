@@ -45,7 +45,7 @@ function load(fs){
     setTimeout,clearTimeout,
     ChromeUtils:{importESModule:()=>({
       ExtensionUtils:{ExtensionError:class ExtensionError extends Error{}},
-      ExtensionCommon:{ExtensionAPI:class{},EventManager:class{}},
+      ExtensionCommon:{ExtensionAPI:class{},EventManager:class{api(){}}},
       ExtensionSupport:{},MailServices:msStub,cal:calStub,CalMemoryCalendar:class{},CalEvent:class{},CalAttendee:class{},MsgAuthPrompt:{},
     })},
     Services:{wm:{getMostRecentWindow:()=>w},io:{offline:false},appinfo:{version:'140.15.0'},vc:{compare:()=>-1},console:{logStringMessage(){}},logins:{}},
@@ -174,8 +174,67 @@ test('forgetLocal: повреждённый журнал требует подт
   api.bindings.set(b.key,b);
   fs.put(api.cacheFile(b),'{}');
   fs.put(api.journalFile(b),'{broken');
-  await assert.rejects(()=>api.forgetLocal(b.key),/повреждён/);
+  await assert.rejects(()=>api.forgetLocal(b.key),{message:'Журнал отправки не удалось прочитать: удаление требует подтверждения.'});
   assert.equal(fs.has(api.journalFile(b)),true);
+});
+
+function unreadableJournal(method){
+  const fs=makeFs(),{api}=makeApi(fs),b=binding();
+  api.bindings.set(b.key,b);
+  const cache=api.cacheFile(b),log=api.journalFile(b);
+  fs.put(cache,'{}');
+  fs.put(log,JSON.stringify(journal([{state:'sent',verified:true,at:1}])));
+  const original=fs.api[method],error=new Error('I/O: '+method);
+  fs.api[method]=(path,...args)=>{
+    if(path!==log)return original(path,...args);
+    if(method==='exists')throw error;
+    return Promise.reject(error);
+  };
+  return {fs,api,b,cache,log};
+}
+
+for(const method of ['exists','stat','readJSON']){
+  test('forgetLocal: сбой '+method+' журнала требует force и сохраняет оба файла',async()=>{
+    const {fs,api,b,cache,log}=unreadableJournal(method);
+    await assert.rejects(()=>api.forgetLocal(b.key),{message:'Журнал отправки не удалось прочитать: удаление требует подтверждения.'});
+    assert.equal(fs.has(cache),true,'снимок не должен исчезнуть при отказе');
+    assert.equal(fs.has(log),true,'журнал не должен исчезнуть при отказе');
+    const r=await api.forgetLocal(b.key,{force:true});
+    assert.deepEqual(Array.from(r.removed).sort(),[cache,log].sort());
+    assert.equal(r.kept.length,0);
+    assert.equal(fs.has(cache),false);
+    assert.equal(fs.has(log),false);
+  });
+}
+
+for(const kind of ['снимка','журнала']){
+  test('forgetLocal с force: при нечитаемом журнале сбой удаления '+kind+' возвращается отдельно',async()=>{
+    const {fs,api,b,cache,log}=unreadableJournal('readJSON');
+    const target=kind==='снимка'?cache:log,error=new Error('I/O: remove '+target),remove=fs.api.remove;
+    fs.api.remove=async(path,opts)=>{
+      if(path===target)throw error;
+      return remove(path,opts);
+    };
+    await assert.rejects(()=>api.forgetLocal(b.key,{force:true}),e=>e===error);
+    assert.equal(fs.has(cache),target===cache);
+    assert.equal(fs.has(log),true);
+    assert.notEqual(b.status,'Локальные данные удалены');
+  });
+}
+
+test('forgetLocal с force: ошибка ожидаемой записи снимка не считается успешным удалением',async()=>{
+  const {fs,api,b,cache,log}=unreadableJournal('readJSON');
+  const error=new Error('I/O: write '+cache),write=fs.api.write;
+  fs.api.write=async(path,...args)=>{
+    if(path===cache)throw error;
+    return write(path,...args);
+  };
+  // forgetLocal не пишет снимок сам, но ждёт уже запущенную операцию.
+  b.running=fs.api.write(cache,'{}');
+  await assert.rejects(()=>api.forgetLocal(b.key,{force:true}),e=>e===error);
+  assert.equal(fs.has(cache),true);
+  assert.equal(fs.has(log),true);
+  assert.notEqual(b.status,'Локальные данные удалены');
 });
 
 test('forgetLocal: неизвестный или отключённый ящик отклоняется, файлы не трогаются',async()=>{
@@ -263,7 +322,7 @@ test('forgetOrphan: незавершённый чужой журнал треб�
 test('forgetOrphan: повреждённый чужой журнал требует force и не считается пустым',async()=>{
   const fs=makeFs(),{api}=makeApi(fs);
   fs.put(orphanPath('sendlog'),'{broken');
-  await assert.rejects(()=>api.forgetOrphan(ORPHAN+'.sendlog'),/повреждён/);
+  await assert.rejects(()=>api.forgetOrphan(ORPHAN+'.sendlog'),{message:'Журнал отправки не удалось прочитать: удаление требует подтверждения.'});
   assert.equal(fs.has(orphanPath('sendlog')),true);
   await api.forgetOrphan(ORPHAN+'.sendlog',{force:true});
   assert.equal(fs.has(orphanPath('sendlog')),false);
@@ -306,21 +365,30 @@ test('restore: покрытие берётся из снимка, битое п�
   assert.equal(b2.status,'Последняя копия','строки при этом принимаются');
 });
 
-test('syncFor: покрытие пишется в снимок и отдаётся describe()',async()=>{
+test('syncFor: покрытие пишется в снимок и отдаётся inspect() вместе со временем проверки',async()=>{
   const fs=makeFs(),{api,loaded}=makeApi(fs),b=binding(HASH,{auth:'system'});
+  const now=Date.parse('2026-12-12T12:00:00Z');
+  loaded.ctx.Date=class extends Date{static now(){return now;}};
   loaded.cal.dtz.defaultTimezone={tzid:'UTC'};
   api.bindings.set(b.key,b);
   api.cfg={endpoint:'https://mail.dept.invalid/EWS/Exchange.asmx',domains:['dept.invalid'],auth:'system'};
-  api.managed=false;api.viewError='';
+  api.managed=false;api.viewError='';api.ensure=async()=>{};
   const cov={from:100,to:200,covered:[{from:100,to:200}],complete:true,calls:2};
   api.E.snapshot=async()=>({rows:[],coverage:cov});
   api.call=async()=>'';
+  const inspect=api.getAPI({}).ewsReader.inspect;
+  assert.equal((await inspect()).calendars[0].lastCheckedAt,0);
   await api.syncFor(b.key,true);
   const saved=await fs.api.readJSON(api.cacheFile(b));
   assert.equal(saved.coverage.from,100);assert.equal(saved.coverage.complete,true);
+  assert.equal(saved.at,now);
+  assert.equal(Object.hasOwn(saved,'lastCheckedAt'),false);
   assert.equal(b.coverage.complete,true,'покрытие доступно без повторного чтения файла');
-  const d=api.describe();
-  assert.equal(d.calendars[0].coverage.from,100);
+  const {calendars}=await inspect();
+  assert.deepEqual(Array.from(calendars,calendar=>({...calendar})),[{
+    key:b.key,mail:b.email,auth:'system',status:'Синхронизировано',last:now,lastCheckedAt:now,count:0,coverage:cov,
+    pending:0,unverified:0,journalError:false,refreshInterval:0,
+  }]);
   await api.clearCache(b.key);
   assert.equal(b.coverage,null,'очистка копии снимает и покрытие');
 });

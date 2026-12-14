@@ -141,6 +141,25 @@ def called_by_pages():
     return used
 
 
+def deferred_reasons_from_api():
+    source = (XPI / 'api.js').read_text(encoding='utf8')
+    refresh = source.split('async refresh(', 1)[1].split('refreshLive(key,b){', 1)[0]
+    refresh_block = source.split('refreshBlock(b,force){', 1)[1].split('retryAfterBackoff(key,b){', 1)[0]
+    sync = source.split('async syncFor(', 1)[1].split('onShutdown(', 1)[0]
+
+    # Follow the three sources of reason: refresh's overrides/fallback,
+    # syncFor's deferred returns, and refreshBlock (forwarded as deferred:block).
+    expressions = (
+        re.findall(r'\bconst reason\s*=\s*([^;]+);', refresh)
+        + re.findall(r"\{\s*outcome:\s*'deferred'[^}]*\breason:\s*([^}]+)\}", refresh)
+        + re.findall(r'\{\s*deferred:\s*([^}]+)\}', sync)
+        + re.findall(r'\breturn\s+([^;]+);', refresh_block)
+    )
+    # Read literal results, not strings used as conditions (e.g. a Fault code).
+    return {reason for expr in expressions
+            for reason in re.findall(r'''(?:^|[?:]|\|\|)\s*['"]([\w-]+)['"]''', expr)}
+
+
 class ApiSchemaCoverage(unittest.TestCase):
     def test_every_called_function_is_declared(self):
         declared = schema_functions()['ewsReader']
@@ -178,6 +197,77 @@ class ApiSchemaCoverage(unittest.TestCase):
         declared = schema_functions()['ewsReader']
         for name in ('clearCache', 'localInventory', 'forgetLocal'):
             self.assertIn(name, declared)
+
+    def test_org_master_roster_preview_contract(self):
+        name = 'orgMasterRosterPreview'
+        self.assertIn(name, exposed_by_getapi())
+        functions = {fn['name']: fn for fn in schema_namespace()['ewsReader']['functions']}
+        self.assertIn(name, functions)
+        preview = functions[name]
+        self.assertEqual(preview['type'], 'function')
+        self.assertIs(preview['async'], True)
+        self.assertRegex(preview.get('description', ''), r'предпросмотр.*состава.*серии.*токен')
+        parameters = preview['parameters']
+        self.assertEqual([{k: v for k, v in p.items() if k != 'description'} for p in parameters],
+                         functions['orgMasterPreview']['parameters'])
+        for param in parameters:
+            with self.subTest(param=param['name']):
+                self.assertTrue(param.get('description', '').strip())
+        self.assertIn('members', parameters[-1]['description'])
+
+    def test_inspect_calendar_last_checked_at(self):
+        functions = {fn['name']: fn for fn in schema_namespace()['ewsReader']['functions']}
+        calendar = functions['inspect']['returns']['properties']['calendars']['items']
+        field = calendar['properties']['lastCheckedAt']
+        self.assertEqual({k: v for k, v in field.items() if k != 'description'},
+                         {'type': 'number', 'minimum': 0})
+
+    def test_refresh_outcome_contract(self):
+        functions = {fn['name']: fn for fn in schema_namespace()['ewsReader']['functions']}
+        refresh = functions['refresh']
+        self.assertEqual(refresh['parameters'], [
+            {'name': 'key', 'type': 'string'},
+            {'name': 'mode', 'type': 'string', 'enum': ['outcome'], 'optional': True},
+        ])
+        legacy, success, deferred, error = refresh['returns']['choices']
+        self.assertEqual(legacy, {'type': 'integer', 'minimum': 1})
+        timestamp = {'type': 'number', 'minimum': 0}
+        for choice, outcomes, keys in [
+            (success, ['published', 'unchanged'], {'outcome', 'at'}),
+            (deferred, ['deferred'], {'outcome', 'at', 'reason'}),
+            (error, ['error'], {'outcome', 'at', 'reason'}),
+        ]:
+            self.assertEqual(set(choice), {'type', 'properties'})
+            self.assertEqual(choice['type'], 'object')
+            props = choice['properties']
+            self.assertEqual(set(props), keys)
+            self.assertEqual({k: v for k, v in props['outcome'].items() if k != 'description'},
+                             {'type': 'string', 'enum': outcomes})
+            self.assertEqual({k: v for k, v in props['at'].items() if k != 'description'}, timestamp)
+        self.assertEqual({k: v for k, v in deferred['properties']['reason'].items() if k != 'description'}, {
+            'type': 'string', 'enum': ['paused', 'backoff', 'offline', 'auth', 'closed', 'not-started'],
+        })
+        reason = error['properties']['reason']
+        self.assertEqual(set(reason), {'type', 'pattern', 'description'})
+        self.assertEqual(reason['type'], 'string')
+        for code in ('Timeout', 'CacheWrite', 'HTTP503', 'ErrorInvalidSyncStateData'):
+            self.assertIsNotNone(re.fullmatch(reason['pattern'], code))
+        self.assertIsNone(re.fullmatch(reason['pattern'], 'raw error message'))
+
+    def test_refresh_error_at_description_covers_failure_before_reading(self):
+        functions = {fn['name']: fn for fn in schema_namespace()['ewsReader']['functions']}
+        error = functions['refresh']['returns']['choices'][3]['properties']
+        self.assertRegex(error['at'].get('description', ''),
+                         r'ошибк\w* до начала чтения[^.]*lastCheckedAt остаётся прежним')
+
+    def test_refresh_deferred_reason_description_matches_api(self):
+        functions = {fn['name']: fn for fn in schema_namespace()['ewsReader']['functions']}
+        deferred = functions['refresh']['returns']['choices'][2]['properties']
+        description = deferred['reason'].get('description', '')
+        match = re.search(r'Допустимые значения:\s*([^.]+)\.', description)
+        self.assertIsNotNone(match, 'В описании reason нет списка допустимых значений')
+        self.assertCountEqual([value.strip() for value in match.group(1).split(',')],
+                              deferred_reasons_from_api())
 
     def test_negative_control_detects_undeclared(self):
         # Guard against a vacuous test: the same pipeline must flag a name that

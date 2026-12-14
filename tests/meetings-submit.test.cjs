@@ -3,7 +3,7 @@ const {test}=require('node:test');const assert=require('node:assert/strict');
 const vm=require('node:vm');const fs=require('node:fs');const path=require('node:path');
 function harness(){
   const els=new Map();
-  function el(){return{value:'',textContent:'',hidden:false,disabled:false,open:false,checked:false,dataset:{},children:[],selectedOptions:[],append(...n){this.children.push(...n)},replaceChildren(...n){this.children=n},setAttribute(){},addEventListener(n,f){this['on'+n]=f},querySelectorAll(){return[]},classList:{toggle(){}},focus(){}}}
+  function el(){return{value:'',textContent:'',hidden:false,disabled:false,open:false,checked:false,dataset:{},children:[],selectedOptions:[],append(...n){this.children.push(...n)},replaceChildren(...n){this.children=n},setAttribute(){},addEventListener(n,f){const prev=this['on'+n];this['on'+n]=prev?function(e){const a=prev.call(this,e),b=f.call(this,e);if(a&&typeof a.then==='function')return a;if(b&&typeof b.then==='function')return b;return b!==undefined?b:a}:f},querySelectorAll(){return[]},classList:{toggle(){}},focus(){}}}
   function $(id){if(!els.has(id))els.set(id,el());return els.get(id)}
   const document={createElement:()=>el(),querySelectorAll:()=>[],getElementById:$};
   const calls={availability:0,plannedCreate:0,meetCreate:0,meetConfirm:0};

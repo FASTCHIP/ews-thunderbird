@@ -1,6 +1,507 @@
-html{color-scheme:light dark;font:menu}main{max-width:48rem;margin:2rem auto;padding:0 1rem}label{display:grid;gap:.3rem;margin:.75rem 0}input,textarea,select,button{font:inherit;padding:.45rem;max-width:100%;box-sizing:border-box}button{cursor:pointer}button:disabled{cursor:default}.row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end;margin:.8rem 0}.row label{flex:1 1 11rem}#review{border:1px solid GrayText;border-radius:.5rem;padding:1rem}#reviewText,#details,#status{white-space:pre-line;overflow-wrap:anywhere}#send{font-weight:bold}#status{min-height:1.6em}a{margin-inline: .5rem}
-details{margin:.85rem 0;padding:.6rem;border:1px solid GrayText;border-radius:.35rem}summary{cursor:pointer;font-weight:600}ul{padding:0;list-style:none}li{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin:.5rem 0}li span{flex:1 1 16rem}.inline{display:flex;align-items:center;gap:.5rem}#timeline{overflow:auto;max-height:23rem;max-width:100%}#timeline table{border-collapse:separate;border-spacing:1px;font-size:.85em}#timeline th,#timeline td{text-align:center;padding:.3rem;white-space:nowrap}#timeline th[scope=row]{max-width:18rem;overflow:hidden;text-overflow:ellipsis;text-align:left;background:Canvas;position:sticky;left:0}#timeline td{outline:1px solid transparent}#timeline [data-code="0"]{background:#d7f0dc;color:#154020}#timeline [data-code="1"]{background:#fff1b7;color:#544400}#timeline [data-code="2"]{background:#dce4f7;color:#253659}#timeline [data-code="3"]{background:#e8dcf1;color:#422751}#timeline [data-code="4"]{background:#e3e3e3;color:#303030}#planChoices button{margin:.3rem .4rem .3rem 0}@media(forced-colors:active){#timeline td{outline:1px solid CanvasText}}
-#orgRoster{width:100%;border-collapse:collapse;text-align:left}#orgRoster th,#orgRoster td{padding:.35rem;border-bottom:1px solid GrayText;overflow-wrap:anywhere}#orgRoster caption{text-align:left;font-weight:bold;margin:.5rem 0}#orgAbout,#orgWarning{white-space:pre-line;overflow-wrap:anywhere}#orgPending p{border-inline-start:3px solid GrayText;padding-inline-start:.6rem}#orgPanel [hidden]{display:none}
-main{max-width:70rem}.hint{margin:.5rem 0}.plan-legend{display:flex;flex-wrap:wrap;gap:.45rem;margin:.5rem 0}.plan-legend span{padding:.25rem .45rem;border:1px solid GrayText;border-radius:.25rem}[hidden]{display:none!important}
-#timeline:has(table){border:1px solid GrayText;border-radius:.35rem}#timeline caption{text-align:start;padding:.45rem;font-weight:600;background:Canvas}#timeline thead th{position:sticky;top:0;z-index:2;background:Canvas}#timeline thead th:first-child{left:0;z-index:3;text-align:start}#timeline tbody th[scope=row]{z-index:1;max-width:min(16rem,42vw)}#timeline tbody th small{display:block;font-weight:normal}#timeline th button{padding:.22rem .3rem;font-weight:600}#timeline td.picked{box-shadow:inset 0 2px currentColor,inset 0 -2px currentColor}#timeline button[aria-pressed=true],#planChoices button[aria-pressed=true]{background:Highlight;color:HighlightText}#planSelection{font-weight:600}
-#planLegend [data-code="0"]{background:#d7f0dc;color:#154020}#planLegend [data-code="1"]{background:#fff1b7;color:#544400}#planLegend [data-code="2"]{background:#dce4f7;color:#253659}#planLegend [data-code="3"]{background:#e8dcf1;color:#422751}#planLegend [data-code="4"]{background:#e3e3e3;color:#303030}@media(forced-colors:active){#timeline td.picked{outline:2px solid Highlight;outline-offset:-2px}}
+html {
+  color-scheme: light dark;
+  font: menu;
+  line-height: 1.5;
+  background: Canvas;
+  color: CanvasText;
+}
+
+main {
+  margin: clamp(1rem, 3vw, 2rem) auto;
+  padding-inline: clamp(.75rem, 2vw, 2rem);
+  overflow-wrap: anywhere;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+  margin-block: 0 1rem;
+}
+
+p {
+  margin-block: .6rem;
+}
+
+label {
+  display: grid;
+  gap: .3rem;
+  margin-block: .75rem;
+  min-inline-size: 0;
+}
+
+input,
+textarea,
+select,
+button,
+summary,
+main > a {
+  box-sizing: border-box;
+  font: inherit;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+input:not([type="checkbox"]),
+textarea,
+select,
+button,
+summary,
+main > a {
+  min-block-size: 36px;
+  padding: .35rem .55rem;
+}
+
+label > :is(input:not([type="checkbox"]), textarea, select) {
+  inline-size: 100%;
+}
+
+textarea {
+  resize: vertical;
+}
+
+button,
+summary {
+  cursor: pointer;
+}
+
+button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+main > a {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+:focus-visible {
+  outline: 2px solid CanvasText;
+  outline-offset: 2px;
+}
+
+.row,
+#picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  align-items: end;
+  margin-block: .8rem;
+}
+
+.row > label,
+#picker > label {
+  flex: 1 1 11rem;
+  margin: 0;
+}
+
+#controls > .row {
+  border-block-end: 1px solid GrayText;
+  padding-block-end: .8rem;
+  margin-block-end: 1.25rem;
+}
+
+.inline {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+.inline input {
+  flex: none;
+}
+
+details,
+#review {
+  margin-block: .85rem;
+  padding: .75rem;
+  border: 1px solid GrayText;
+  border-radius: .4rem;
+}
+
+summary {
+  padding-inline: 0;
+  font-weight: 600;
+}
+
+.hint {
+  margin-block: .5rem;
+}
+
+#directorySource {
+  min-inline-size: 0;
+}
+
+#directorySource label {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .5rem;
+  margin-block: .35rem;
+}
+
+#directorySource input[type="radio"] {
+  inline-size: auto;
+  min-block-size: 0;
+  padding: 0;
+}
+
+#recurrenceBlock,
+#recDays,
+#pRecurrenceBlock,
+#pRecDays {
+  min-inline-size: 0;
+}
+
+#recurrenceBlock,
+#pRecurrenceBlock {
+  margin-block: .85rem;
+}
+
+#recDays .rec-days,
+#pRecDays .rec-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+}
+
+#recDays label,
+#pRecDays label {
+  margin-block: .25rem;
+}
+
+#recMessage:empty,
+#pRecMessage:empty {
+  margin: 0;
+}
+
+#recMessage:not(:empty),
+#pRecMessage:not(:empty) {
+  font-weight: 600;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+  margin-block: .5rem;
+}
+
+li span {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
+#reviewText,
+#details,
+#status,
+#orgAbout,
+#orgWarning {
+  white-space: pre-line;
+}
+
+#send,
+#planCheck,
+#previewCreate,
+#pPreview {
+  font-weight: bold;
+}
+
+#status {
+  min-block-size: 1.6em;
+}
+
+#outAttachments,
+#pAttachments {
+  min-inline-size: 0;
+  margin-block: .85rem;
+}
+
+#outAttachStatus,
+#pAttachStatus {
+  white-space: pre-line;
+}
+
+#outAttachStatus:empty,
+#outAttachList:empty,
+#pAttachStatus:empty,
+#pAttachList:empty {
+  margin: 0;
+}
+
+#replyAttachments {
+  margin-block: .85rem;
+  padding: .75rem;
+  border: 1px solid GrayText;
+  border-radius: .4rem;
+  background: Canvas;
+  color: CanvasText;
+}
+
+#replyAttachments h3 {
+  margin-block-end: .5rem;
+}
+
+#replyAttachments button[aria-disabled="true"] {
+  color: GrayText;
+  cursor: default;
+}
+
+/* The current attachment row is inserted after #verbs. */
+#replyPanel > #verbs + .row,
+#replyAttachments .row {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+#replyPanel > #verbs + .row > a,
+#replyAttachments .row > a {
+  min-inline-size: 0;
+  color: LinkText;
+  overflow-wrap: anywhere;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* The planner moves between the create and organizer forms. */
+#plannerPanel .row > label {
+  flex-basis: 8rem;
+}
+
+#planDayNav,
+.plan-legend,
+#planChoices:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin-block: .6rem;
+}
+
+.plan-legend span {
+  padding: .25rem .45rem;
+  border: 1px solid GrayText;
+  border-radius: .25rem;
+}
+
+#planHours {
+  margin-inline-start: .45rem;
+}
+
+#planHoursRows:not(:empty) {
+  display: grid;
+  gap: .25rem;
+  margin-block: .6rem;
+  overflow-wrap: anywhere;
+}
+
+#timeline {
+  --participant-width: clamp(6rem, 26vw, 22rem);
+  max-inline-size: 100%;
+  max-block-size: 23rem;
+  min-block-size: .25rem;
+  overflow: auto;
+  scroll-padding-inline-start: calc(var(--participant-width) + 1rem);
+}
+
+#timeline:has(table) {
+  border: 1px solid GrayText;
+  border-radius: .35rem;
+}
+
+#timeline table {
+  inline-size: max-content;
+  min-inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 1px;
+  font-size: .9em;
+}
+
+#timeline caption {
+  max-inline-size: calc(100vw - 4rem);
+  padding: .45rem;
+  text-align: start;
+  font-weight: 600;
+}
+
+#timeline th,
+#timeline td {
+  padding: .3rem;
+  text-align: center;
+}
+
+#timeline thead th,
+#timeline tbody th[scope="row"] {
+  position: sticky;
+  background: Canvas;
+  color: CanvasText;
+}
+
+#timeline thead th {
+  inset-block-start: 0;
+  z-index: 2;
+  white-space: nowrap;
+}
+
+#timeline thead th:first-child,
+#timeline tbody th[scope="row"] {
+  inset-inline-start: 0;
+  text-align: start;
+}
+
+#timeline thead th:first-child {
+  z-index: 3;
+  white-space: normal;
+}
+
+#timeline tbody th[scope="row"] {
+  z-index: 1;
+  max-inline-size: var(--participant-width);
+  overflow-wrap: anywhere;
+}
+
+#timeline tbody th small {
+  display: block;
+  font-weight: normal;
+}
+
+#timeline th button {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: .15rem .3rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#timeline td.picked {
+  box-shadow: inset 0 2px currentColor, inset 0 -2px currentColor;
+}
+
+#timeline button[aria-pressed="true"],
+#planChoices button[aria-pressed="true"] {
+  background: Highlight;
+  color: HighlightText;
+}
+
+#planSelection {
+  font-weight: 600;
+}
+
+#plannerPanel {
+  --free-bg: #d7f0dc;
+  --free-fg: #154020;
+  --tentative-bg: #fff1b7;
+  --tentative-fg: #544400;
+  --busy-bg: #dce4f7;
+  --busy-fg: #253659;
+  --away-bg: #e8dcf1;
+  --away-fg: #422751;
+  --unknown-bg: #e3e3e3;
+  --unknown-fg: #303030;
+}
+
+@media (prefers-color-scheme: dark) {
+  #plannerPanel {
+    --free-bg: #21442a;
+    --free-fg: #dcf5e1;
+    --tentative-bg: #4a3b15;
+    --tentative-fg: #fff2bf;
+    --busy-bg: #263757;
+    --busy-fg: #e4ecff;
+    --away-bg: #443050;
+    --away-fg: #f2e3ff;
+    --unknown-bg: #3b3b3b;
+    --unknown-fg: #f1f1f1;
+  }
+}
+
+:is(#timeline, #planLegend) [data-code="0"] {
+  background: var(--free-bg);
+  color: var(--free-fg);
+}
+
+:is(#timeline, #planLegend) [data-code="1"] {
+  background: var(--tentative-bg);
+  color: var(--tentative-fg);
+}
+
+:is(#timeline, #planLegend) [data-code="2"] {
+  background: var(--busy-bg);
+  color: var(--busy-fg);
+}
+
+:is(#timeline, #planLegend) [data-code="3"] {
+  background: var(--away-bg);
+  color: var(--away-fg);
+}
+
+:is(#timeline, #planLegend) [data-code="4"] {
+  background: var(--unknown-bg);
+  color: var(--unknown-fg);
+}
+
+@media (forced-colors: active) {
+  #timeline td {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+
+  #timeline td.picked {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  #timeline button[aria-pressed="true"],
+  #planChoices button[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+}
+
+#orgRoster {
+  inline-size: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+#orgRoster th,
+#orgRoster td {
+  padding: .35rem;
+  border-block-end: 1px solid GrayText;
+}
+
+#orgRoster caption {
+  margin-block: .5rem;
+  text-align: start;
+  font-weight: bold;
+}
+
+#orgPending p {
+  border-inline-start: 3px solid GrayText;
+  padding-inline-start: .6rem;
+}
+
+#orgMasterEdit {
+  margin-block: .85rem;
+  padding: .75rem;
+  border: 1px solid GrayText;
+  border-radius: .4rem;
+}
+
+#orgMasterMessage {
+  white-space: pre-line;
+}
+
+#orgMasterMessage:empty,
+#orgMasterConfirmMessage:empty {
+  margin: 0;
+}

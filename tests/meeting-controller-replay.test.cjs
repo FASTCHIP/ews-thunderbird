@@ -5,8 +5,10 @@ const vm=require('node:vm');const fs=require('node:fs');const path=require('node
 const DRAFT={subject:'Планёрка',body:'Повестка',location:'Комната',start:'2030-01-15T09:00:00.000Z',end:'2030-01-15T10:00:00.000Z',required:['ivan@dept.invalid'],optional:['petr@dept.invalid'],resources:['room1@dept.invalid']};
 const GUESTS=[...DRAFT.required,...DRAFT.optional,...DRAFT.resources].sort();
 const DETAIL={id:'item-1',folder:'cal-primary',isMeeting:true,org:'a@dept.invalid',subject:DRAFT.subject,start:DRAFT.start,end:DRAFT.end,guests:GUESTS,resources:DRAFT.resources,uid:'u1',ck:'ck1',mine:'Accepted',actions:['accept','tentative','decline']};
+const DEFAULTS=[['без полей',{}],['Busy',{busy:'Busy'}],['Normal',{sensitivity:'Normal'}],['Busy и Normal',{busy:'Busy',sensitivity:'Normal'}]];
+const createSig=(h,fields)=>h.host.hash(JSON.stringify(['new','a@dept.invalid',{...DRAFT,...fields}]));
 function boot(cfg={}){
-  const posts=[];let attempts=0,tokens=0;
+  const posts=[],markers=[],saves=[];let attempts=0,tokens=0;
   const journals=new Map();
   class Fault extends Error{constructor(code){super(code);this.code=code;}}
   const W={response:{accept:'Accepted',tentative:'Tentative',decline:'Declined'},
@@ -27,8 +29,9 @@ function boot(cfg={}){
     hash:s=>crypto.createHash('sha256').update(String(s)).digest('hex'),
     refresh:()=>{},
     readJournal:async bb=>journals.get(bb.hash)||{},
-    saveJournal:async(bb,entries)=>{journals.set(bb.hash,entries);},
-    async call(bb,auth,op){
+    saveJournal:async(bb,entries)=>{saves.push(bb.hash);journals.set(bb.hash,entries);},
+    async call(bb,auth,op,body){
+      if(op==='FindItem'&&body.by==='marker')markers.push(body.v);
       if(op==='CreateItem'){attempts++;posts.push(attempts);if(cfg.postSeen)cfg.postSeen(journals.get(bb.hash)||{});}
       if(cfg.throwOn){const e=cfg.throwOn(op,attempts);if(e)throw e;}
       return op==='CreateItem'?{id:'item-1'}:{};
@@ -38,7 +41,80 @@ function boot(cfg={}){
   const ctl=new ctx.MeetingController(host);
   const token=async()=>(await ctl.previewCreate('a@dept.invalid',DRAFT)).token;
   const pending=()=>Object.values(journals.get('HASH-A')||{});
-  return {ctl,host,token,pending,journals,posts,setFound:v=>{cfg.found=v;}};
+  return {ctl,host,token,pending,journals,posts,markers,saves,setFound:v=>{cfg.found=v;}};
+}
+test('обновление: значения Busy и Normal не обходят старую защиту от повторной отправки',async()=>{
+  const h=boot();
+  const first=await h.ctl.confirm(await h.token());
+  assert.equal(first.accepted,true);
+  h.ctl.W.draft=()=>({...DRAFT,busy:'Busy',sensitivity:'Normal'});
+  const again=await h.ctl.confirm(await h.token());
+  assert.equal(again.duplicate,true);
+  assert.equal(h.posts.length,1);
+  for(const delta of [{busy:'Free'},{sensitivity:'Private'},{reminder:0},{categories:['Важное']}]){
+    h.ctl.W.draft=()=>({...DRAFT,busy:'Busy',sensitivity:'Normal',...delta});
+    const n=h.posts.length;
+    await h.ctl.confirm(await h.token());
+    assert.equal(h.posts.length,n+1);
+  }
+});
+test('старый pending и промежуточный ключ с явными полями не допускают нового POST',async()=>{
+  const draft={...DRAFT,busy:'Busy',sensitivity:'Normal'};
+  for(const initial of [DRAFT,draft]){
+    const h=boot();h.ctl.W.draft=()=>({...draft});
+    const sig=h.host.hash(JSON.stringify(['new','a@dept.invalid',initial]));
+    h.journals.set('HASH-A',{[sig]:{state:'pending',sig,at:Date.now()}});
+    await assert.rejects(h.ctl.confirm(await h.token()),e=>e.code==='Uncertain');
+    assert.equal(h.posts.length,0);assert.equal(h.pending().length,1);
+  }
+});
+for(const [priorName,prior] of DEFAULTS)for(const [repeatName,repeat] of DEFAULTS){
+  test(`ключ журнала: ${priorName} → ${repeatName} (pending и sent)`,async()=>{
+    const h=boot({found:{id:'item-1'}});h.ctl.W.draft=()=>({...DRAFT,...repeat});
+    const sig=createSig(h,prior);
+    h.journals.set('HASH-A',{[sig]:{state:'pending',sig,at:Date.now()}});
+    for(let i=0;i<2;i++){
+      const r=await h.ctl.confirm(await h.token());
+      assert.equal(r.accepted,true);assert.equal(r.duplicate,true);assert.equal(r.verified,true);
+    }
+    assert.deepEqual(h.markers,[sig]);assert.equal(h.saves.length,1);
+    const entries=h.journals.get('HASH-A');
+    assert.deepEqual(Object.keys(entries),[sig]);assert.equal(entries[sig].state,'sent');
+    assert.equal(h.posts.length,0);
+  });
+}
+for(const [label,cfg] of [['нет маркера',{}],['не совпадает тема',{found:{id:'item-1'},detail:{...DETAIL,subject:'Другая встреча'}}]]){
+  test(`промежуточный pending остаётся без изменений: ${label}`,async()=>{
+    const h=boot(cfg);h.ctl.W.draft=()=>({...DRAFT,busy:'Busy',sensitivity:'Normal'});
+    const sig=createSig(h,{sensitivity:'Normal'}),entry={state:'pending',sig,at:Date.now()};
+    h.journals.set('HASH-A',{[sig]:entry});
+    await assert.rejects(h.ctl.confirm(await h.token()),e=>e.code==='Uncertain');
+    assert.deepEqual(h.markers,[sig]);assert.deepEqual(h.journals.get('HASH-A'),{[sig]:entry});
+    assert.equal(h.saves.length,0);assert.equal(h.posts.length,0);
+  });
+}
+test('старый и промежуточный ключи: точный ключ первый, без точного — старый',async()=>{
+  const h=boot(),busy={busy:'Busy'},oldSig=createSig(h,{}),busySig=createSig(h,busy);
+  h.journals.set('HASH-A',{
+    [busySig]:{state:'pending',sig:busySig,at:Date.now()},
+    [oldSig]:{state:'sent',verified:true,at:Date.now()},
+  });
+  h.ctl.W.draft=()=>({...DRAFT,...busy});
+  await assert.rejects(h.ctl.confirm(await h.token()),e=>e.code==='Uncertain');
+  h.ctl.W.draft=()=>({...DRAFT,...busy,sensitivity:'Normal'});
+  assert.equal((await h.ctl.confirm(await h.token())).duplicate,true);
+  assert.deepEqual(h.markers,[busySig]);assert.equal(h.saves.length,0);assert.equal(h.posts.length,0);
+});
+for(const fields of [{busy:'Free'},{busy:'Tentative'},{busy:'OOF'},{sensitivity:'Private'},{sensitivity:'Confidential'},{reminder:0},{categories:['Важное']}]){
+  test(`отдельный ключ для ${JSON.stringify(fields)}`,async()=>{
+    const h=boot();
+    const defaults={busy:'Busy',sensitivity:'Normal'},draft={...defaults,...fields};
+    const entries=Object.fromEntries(DEFAULTS.map(([,v])=>[createSig(h,v),{state:'sent',verified:true,at:Date.now()}]));
+    h.journals.set('HASH-A',entries);h.ctl.W.draft=()=>({...DRAFT,...draft});
+    assert.equal((await h.ctl.confirm(await h.token())).duplicate,false);
+    assert.equal(h.posts.length,1);assert.equal(h.markers.length,0);
+    assert.equal(h.journals.get('HASH-A')[createSig(h,draft)].state,'sent');
+  });
 }
 test('токен предпросмотра одноразовый: второй confirm не делает второй записи',async()=>{
   const h=boot();const t=await h.token();

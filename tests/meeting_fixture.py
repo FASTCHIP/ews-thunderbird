@@ -51,6 +51,9 @@ class MeetingHandler(Handler):
      # Simulate authenticated delegate with access to another mailbox. READ succeeds, WRITE must refuse.
      if phase=='reject' and not owner and who=='bob':target='alice'
      f=tag(tag(msg(),M,'Folders'),T,'CalendarFolder' if folder=='calendar' else 'Folder');tag(f,T,'FolderId',Id=fid(target,folder),ChangeKey='f');obs.update(folder=folder,explicit=bool(owner),resolved=target)
+    elif op=='SyncFolderItems':
+     ref=req.find('m:SyncFolderId/t:FolderId',NS);check(ref is not None and ref.get('Id') in (fid(who,'calendar'),fid(who,'inbox')),'folder mismatch')
+     msg('ErrorInvalidSyncStateData')
     elif op=='FindItem':
      folder=req.find('m:ParentFolderIds/t:FolderId',NS).get('Id');pool=ctx['cal'][who] if folder==fid(who,'calendar') else ctx['inbox'][who] if folder==fid(who,'inbox') else None;check(pool is not None,'foreign find');sel=[];cv=req.find('m:CalendarView',NS)
      if cv is not None:
@@ -69,6 +72,7 @@ class MeetingHandler(Handler):
      special=any(f.get('FieldURI')=='item:ResponseObjects' for f in req.findall('m:ItemShape/t:AdditionalProperties/t:FieldURI',NS));
      for ref in req.findall('m:ItemIds/t:ItemId',NS):
       id=ref.get('Id');request=id.startswith('req-');entry=ctx['inbox'][who].get(id) if request else ctx['cal'][who].get(id);e=entry['event'] if request and entry else entry
+      if not request and not e:e=ctx.get('seriesMasters',{}).get((who,id))
       if not e:msg('ErrorItemNotFound');continue
       organizer_detail=ctx.get('orgShape') and any(f.get('FieldURI')=='item:EffectiveRights' for f in req.findall('m:ItemShape/t:AdditionalProperties/t:FieldURI',NS))
       if organizer_detail:
@@ -81,6 +85,14 @@ class MeetingHandler(Handler):
       for email in e['guests']:x=tag(res if email in e['resources'] else opt if email in e['optional'] else g,T,'Attendee');mb(x,email);tag(x,T,'ResponseType',e['parts'][email]);
       if special and e['org']!=addr(who) and not(request and e['subject']=='Автодобавленное'):
        acts=tag(it,T,'ResponseObjects');[tag(acts,T,k) for k in verb];
+      if e.get('seriesMaster') and not request and any(f.get('FieldURI')=='calendar:Recurrence' for f in req.findall('m:ItemShape/t:AdditionalProperties/t:FieldURI',NS)):
+       tag(it,T,'IsRecurring','true');obs['seriesRead']=e['type']
+       if e['type']=='Occurrence':
+        tag(it,T,'SeriesId',Id=e['seriesMaster']);tag(it,T,'RecurrenceId',e['start'].replace('+00:00','Z'))
+       else:
+        check(e['type']=='RecurringMaster' and id==e['seriesMaster'],'bad master reference')
+        pattern=tag(it,T,'Recurrence');tag(tag(pattern,T,'DailyRecurrence'),T,'Interval','1')
+        bounds=tag(pattern,T,'NumberedRecurrence');tag(bounds,T,'StartDate',e['start'][:10]);tag(bounds,T,'NumberOfOccurrences','5')
       if organizer_detail:ctx['orgShape'](ctx,who,req,it,e,obs)
       if request:
        tag(it,T,'InternetMessageId',entry['internet']);tag(it,T,'AssociatedCalendarItemId',Id='cal-'+who+'-'+e['key'],ChangeKey='v'+str(e['ck'][who]));tag(it,T,'HasBeenProcessed','true' if e['subject']=='Автодобавленное' else 'false');tag(it,T,'IsOutOfDate','false');tag(it,T,'IsDelegated','false');

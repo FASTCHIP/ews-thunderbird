@@ -36,7 +36,8 @@ function boot(inspect,api={},extra={}){
   const timers=[];
   const ctx=vm.createContext({document:doc,browser:{ewsReader:reader},setInterval:(f,ms)=>{timers.push({f,ms});return timers.length;},console,Date,confirm:extra.confirm});
   vm.runInContext(fs.readFileSync(process.env.EWS_OPTIONS_JS||path.join(__dirname,'../xpi/options.js'),'utf8'),ctx);
-  return {ids,doc,calls,timers,tick:async()=>{await vm.runInContext('update()',ctx);}};
+  return {ids,doc,calls,timers,tick:async()=>{await vm.runInContext('update()',ctx);},
+    runForget:(target,orphan)=>vm.runInContext(orphan?'forgetOrphan':'forget',ctx)(target)};
 }
 const CAL=(over={})=>({key:'ews-reader://mailbox/a',mail:'a@dept.invalid',auth:'system',status:'Синхронизировано',last:0,count:42,...over});
 const STATE=(over={})=>({cfg:{endpoint:'https://mail.dept.invalid/EWS/Exchange.asmx',domains:['dept.invalid'],auth:'system'},managed:false,error:'',writeWarning:'',calendars:[CAL()],...over});
@@ -117,15 +118,50 @@ test('«Удалить локальные данные»: отказ без по
   assert.match(h.ids.message.textContent,/незавершённые операции: 1/,'причина отказа видна пользователю');
 });
 test('«Удалить локальные данные»: явное подтверждение повторяет вызов с force',async()=>{
-  const seen=[];
-  const forget=async(k,o)=>{seen.push([k,o]);if(!o)throw Object.assign(new Error('Журнал содержит незавершённые операции: 2.'),{name:'ExtensionError'});};
-  const h=boot(STATE(),{localInventory:async()=>INV(),forgetLocal:forget},{ids:['orphans'],confirm:q=>{assert.match(q,/Удалить локальные данные вместе с журналом/);return true;}});
+  const seen=[],questions=[];
+  const forget=async(k,o)=>{seen.push([k,o]);if(!o)throw Object.assign(new Error('Журнал содержит незавершённые операции: 2. Повтор без подтверждения запрещён.'),{name:'ExtensionError'});};
+  const h=boot(STATE(),{localInventory:async()=>INV(),forgetLocal:forget},{ids:['orphans'],confirm:q=>{questions.push(q);assert.match(q,/Удалить локальные данные вместе с журналом/);return true;}});
   await settle();
   find(h.ids.boxes,e=>e.tagName==='BUTTON'&&e.textContent==='Удалить локальные данные').click();
   await settle();
   assert.deepEqual(JSON.parse(JSON.stringify(seen)),[['ews-reader://mailbox/a',null],['ews-reader://mailbox/a',{force:true}]],'второй вызов только после подтверждения и с force');
+  assert.equal(questions.length,1);
   assert.equal(h.ids.message.textContent,'','успешное удаление не оставляет сообщения об ошибке');
 });
+for(const orphan of [false,true]){
+  const method=orphan?'forgetOrphan':'forgetLocal',target=orphan?'b'.repeat(64)+'.sendlog':CAL().key;
+  const damaged='Журнал отправки повреждён: удаление требует подтверждения.';
+  const pending='Журнал содержит незавершённые операции: 12. Повтор без подтверждения запрещён.';
+  for(const reason of [damaged,pending]){
+    test(`${method}: одно подтверждение и один вызов с force — ${reason}`,async()=>{
+      const seen=[];
+      const h=boot(STATE(),{[method]:async(k,o)=>{seen.push([k,o?.force]);if(!o)throw new Error(reason);}},
+        {confirm:q=>{seen.push(q);return true;}});
+      await h.runForget(target,orphan);
+      const prompt=orphan?'Удалить этот файл вместе с журналом?':'Удалить локальные данные вместе с журналом отправки? Незавершённую операцию потом не проверить.';
+      assert.deepEqual(seen,[[target,undefined],reason+'\n\n'+prompt,[target,true]]);
+    });
+  }
+  test(`${method}: сбой удаления журнала не запрашивает подтверждение и не повторяет вызов`,async()=>{
+    const io=new Error('Не удалось удалить журнал: отказано в доступе.');
+    const other=Object.assign(new Error(orphan?'Недопустимое имя файла локальных данных.':'Календарь недоступен или ящик отключён.'),{name:'ExtensionError'});
+    for(const error of [io,other]){
+      const seen=[];
+      const h=boot(STATE(),{[method]:async(k,o)=>{seen.push([k,o]);throw error;}},
+        {confirm:q=>{seen.push(q);return true;}});
+      await assert.rejects(h.runForget(target,orphan),e=>e===error);
+      assert.deepEqual(seen,[[target,undefined]]);
+    }
+  });
+  test(`${method}: сбой удаления журнала после подтверждения передаётся вызывающему коду`,async()=>{
+    const io=new Error('Не удалось удалить журнал: отказано в доступе.');
+    const seen=[];
+    const h=boot(STATE(),{[method]:async(k,o)=>{seen.push([k,o?.force]);throw o?io:new Error(pending);}},
+      {confirm:()=>{seen.push('подтверждение');return true;}});
+    await assert.rejects(h.runForget(target,orphan),e=>e===io);
+    assert.deepEqual(seen,[[target,undefined],'подтверждение',[target,true]]);
+  });
+}
 test('лишние файлы показываются отдельно с возрастом и пометкой битого журнала',async()=>{
   const inv=INV({orphans:[{file:'b'.repeat(64)+'.json',bytes:1024,ageMs:3*86400000,pending:0,unverified:0,error:false},
     {file:'d'.repeat(64)+'.sendlog',bytes:64,ageMs:60000,pending:0,unverified:0,error:true}]});

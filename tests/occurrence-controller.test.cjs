@@ -24,20 +24,19 @@ function boot(cfg={}){
     start:'2026-12-07T09:00:00.000Z',end:'2026-12-07T09:30:00.000Z',allDay:cfg.allDay===true,cancelled:false,isMeeting:true,
     organizer:'a@dept.invalid',guests:[...s.guests],resources:[],startTz:'UTC',
     recurrence:{type:'Weekly',interval:1,days:['Monday'],firstDay:'Monday',range:{kind:'none',start:'2026-12-07'}},exceptions:{modified:0,deleted:0}});
-  const occurrence=index=>({id:'o'+index,ck:'ok'+index,folder:'cal-primary',itemType:'Occurrence',seriesId:'m1',
+  const occurrence=index=>({id:'o'+index,ck:'ok'+index,folder:'cal-primary',itemType:cfg.exception?'Exception':'Occurrence',seriesId:'m1',
     recurrenceId:at(slotDate(index),'09:00:00'),uid:'u1',subject:'Планёрка',start:s.start,end:s.end,allDay:false,cancelled:false,isMeeting:true,
     organizer:'a@dept.invalid',guests:[...s.guests],resources:[]});
   const W={response:{accept:'Accepted',tentative:'Tentative',decline:'Declined'},address:x=>String(x).toLowerCase(),
     seriesRequest:id=>({id}),
-    series:(parser,body)=>{if(body.id==='m1')return master();return {id:body.id,folder:'cal-primary',itemType:'Single',seriesId:'',uid:'u1',start:s.start,end:s.end,recurrence:null,organizer:'a@dept.invalid',guests:[],allDay:false,cancelled:false};},
+    series:(parser,body)=>{if(body.id==='m1')return master();if(/^o\d+$/.test(body.id)){if(s.deleted)throw new Fault('ErrorItemNotFound');return occurrence(Number(body.id.slice(1)));}
+      return {id:body.id,folder:'cal-primary',itemType:'Single',seriesId:'',uid:'u1',start:s.start,end:s.end,recurrence:null,organizer:'a@dept.invalid',guests:[],allDay:false,cancelled:false};},
     occurrenceReadRequest:(id,ck,index)=>({id,ck,index}),
     occurrenceRead:(parser,req)=>{if(s.deleted)throw new Fault('ErrorItemNotFound');if(req.ck!==s.ck)throw new Fault('ErrorInvalidChangeKey');return occurrence(req.index);},
     occurrenceChange:(id,ck,index,change,aud)=>({op:'change',id,ck,index,change,aud}),
     cancelOccurrence:(id,ck,index,aud)=>({op:'cancel',id,ck,index,aud}),
-    occurrenceAck:()=>({id:'o1',ck:'ok-new'}),
+    occurrenceAck:()=>({id:'o'+calls.find(c=>c.op==='UpdateItem').body.index,ck:'ok-new'}),
     deleteAck:()=>true,
-    detailsRequest:(id,kind)=>({id,kind}),
-    details:(parser,body)=>({id:body.id,folder:'cal-primary',uid:'u1',start:s.start,end:s.end,organizer:'a@dept.invalid',guests:[...s.guests]}),
     folderRequest:()=>'',parseFolder:()=>'cal-primary'};
   const b={key:'a@dept.invalid',email:'a@dept.invalid',hash:'HASH-A',dead:false,ready:true,backoff:0,rows:[],c:{getProperty:()=>false}};
   const host={binding:k=>k===b.key?b:null,offline:()=>false,ownerStillMatches:()=>true,forAccount:()=>b,
@@ -47,21 +46,105 @@ function boot(cfg={}){
     saveJournal:async(bb,e)=>{journals.set(bb.hash,JSON.parse(JSON.stringify(e)));},
     async call(bb,auth,op,body){calls.push({op,body});n[op]=(n[op]||0)+1;if(cfg.throwOn){const e=cfg.throwOn(op,n[op]);if(e)throw e;}
       if(op==='GetItem')return body;
-      if(op==='UpdateItem'){s.start=body.change.start;s.end=body.change.end;s.ck='mk2';}
+      /* Сервер EWS: запись идёт с ConflictResolution=NeverOverwrite, поэтому элемент с версией,
+         изменившейся после чтения, отвергается. cfg.blindOverwrite моделирует прежний
+         AlwaysOverwrite — он нужен только негативному контролю. */
+      if(op==='UpdateItem'){if(cfg.beforeWrite)cfg.beforeWrite(s,n[op]);
+        if(!cfg.blindOverwrite&&body.ck!==s.ck)throw new Fault(cfg.staleFault||'ErrorIrresolvableConflict');
+        s.start=body.change.start;s.end=body.change.end;s.ck='mk2';}
       if(op==='DeleteItem'){s.deleted=true;s.ck='mk3';}
       if(cfg.afterPost)cfg.afterPost(op,n[op]);
       return {};}};
-  const ctx=vm.createContext({Ews:{Fault},MeetingWire:W,OrganizerWire:{},RosterWire:{},PlannerWire:{},Intl,URL,console});
+  /* Полный состав и права читаются отдельным GetItem: слот-читатель серии теряет
+     неразрешённые ящики, поэтому предпросмотр отправки сверяет экземпляр по Id. */
+  const detailOf=id=>{
+    const att=(list)=>list.map(e=>({email:e,role:'Required'}));
+    if(id==='m1')return {id:'m1',ck:s.ck,folder:'cal-primary',uid:'u1',type:'RecurringMaster',org:'a@dept.invalid',mine:'Organizer',
+      allDay:cfg.allDay===true,meeting:true,sent:true,cancelled:false,complete:true,modify:true,remove:true,cancelAction:true,
+      subject:'Планёрка',location:'',start:'2026-12-07T09:00:00.000Z',end:'2026-12-07T09:30:00.000Z',att:att(s.guests)};
+    if(/^o\d+$/.test(id)){const o=occurrence(Number(id.slice(1)));
+      return {id:o.id,ck:o.ck,folder:o.folder,uid:o.uid,type:o.itemType,org:o.organizer,mine:'Organizer',
+        allDay:false,meeting:true,sent:true,cancelled:o.cancelled,complete:true,modify:true,remove:true,cancelAction:true,
+        subject:o.subject,location:'',start:o.start,end:o.end,att:att(o.guests)};}
+    return {id,ck:'',folder:'cal-primary',uid:'',type:'Single',org:'a@dept.invalid',mine:'Organizer',allDay:false,meeting:false,sent:false,cancelled:false,complete:false,modify:false,remove:false,cancelAction:false,subject:'',location:'',start:'',end:'',att:[]};};
+  const OW={detailXml:id=>({detail:id}),detail:(parser,body)=>detailOf(body.detail)};
+  const ctx=vm.createContext({Ews:{Fault},MeetingWire:W,OrganizerWire:OW,RosterWire:{},PlannerWire:{},Intl,URL,console});
   for(const n of ['zones.js','core.js','recurrence.js','meeting-controller.js','organizer-controller.js','occurrence-controller.js'])
     vm.runInContext(SRC(n),ctx,{filename:n});
   const ctl=new ctx.OccurrenceController(host);
   const writes=()=>calls.filter(c=>['UpdateItem','DeleteItem'].includes(c.op)).length;
   const pending=()=>Object.values(journals.get('HASH-A')||{}).filter(e=>e.state==='pending');
   const CHANGE={start:'2026-12-14T10:00:00.000Z',end:'2026-12-14T10:30:00.000Z'};
-  const view=(over={})=>ctl.occPreview('a@dept.invalid','m1',{date:'2026-12-14',change:CHANGE,audience:'SendToAllAndSaveCopy',...over});
-  return {ctl,host,b,s,calls,writes,pending,journals,W,view,CHANGE,slotDate};
+  const view=(over={},id='m1')=>ctl.occPreview('a@dept.invalid',id,{date:'2026-12-14',change:CHANGE,audience:'SendToAllAndSaveCopy',...over});
+  return {ctl,host,b,s,calls,writes,pending,journals,W,view,CHANGE,slotDate,tokens:()=>tokens};
 }
 const codeOf=async p=>p.then(v=>({ok:true,v}),e=>({ok:false,code:e.code}));
+
+test('GetItem с чужим ItemId не создаёт токен: исходная строка, мастер и экземпляр',async()=>{
+  for(const [input,wrong] of [['o2','o2'],['o2','m1'],['m1','o2']]){
+    const h=boot(),series=h.W.series;
+    h.W.series=(p,req)=>req.id===wrong?{...series(p,req),id:'other-id'}:series(p,req);
+    a.deepEqual(await codeOf(h.view({},input)),{ok:false,code:'InvalidResponse'});
+    a.equal(h.tokens(),0);a.equal(h.writes(),0);
+  }
+});
+test('одинаковое начало не подменяет слот, которого нет в списке',async()=>{
+  const h=boot({exception:true,start:at('2026-12-21','09:00:00'),end:at('2026-12-21','09:30:00')});
+  h.b.rows=[{id:'o2',a:h.s.start}];
+  const input={date:'2026-12-21',audience:'SendToNone'};
+  for(const preview of [()=>h.view(input,'o2'),()=>h.ctl.occCancelPreview(h.b.key,'o2',input)]){
+    a.deepEqual(await codeOf(preview()),{ok:false,code:'SlotChanged'});
+    a.equal(h.calls.filter(c=>c.op==='GetItem').at(-1).body.index,3);
+  }
+  a.equal(h.tokens(),0);a.equal(h.writes(),0);
+});
+test('изменение RecurrenceId блокирует запись даже при совпадении времени с целью',async()=>{
+  for(const applied of [false,true]){
+    const h=boot(),v=await h.view(),series=h.W.series;
+    if(applied)Object.assign(h.s,h.CHANGE);
+    h.W.series=(p,req)=>req.id==='o2'?{...series(p,req),recurrenceId:at('2026-12-21','09:00:00')}:series(p,req);
+    a.deepEqual(await codeOf(h.ctl.confirm(v.token)),{ok:false,code:'SlotChanged'});
+    a.equal((await codeOf(h.ctl.confirm(v.token))).code,'PreviewExpired');
+    a.equal(h.tokens(),1);a.equal(h.writes(),0);a.equal(h.journals.size,0);
+  }
+});
+test('отправленная запись в журнале не обходит повторную проверку RecurrenceId',async()=>{
+  const h=boot(),v1=await h.view(),v2=await h.view();
+  a.equal((await h.ctl.confirm(v1.token)).verified,true);
+  const read=h.W.occurrenceRead;
+  h.W.occurrenceRead=(p,req)=>({...read(p,req),recurrenceId:at('2026-12-21','09:00:00')});
+  a.equal((await codeOf(h.ctl.confirm(v2.token))).code,'SlotChanged');
+  a.equal(h.writes(),1);
+});
+test('обычный и перенесённый экземпляры сохраняют исходный RecurrenceId: один токен, одна команда',async()=>{
+  for(const exception of [false,true]){
+    const h=boot(exception?{exception,start:at('2026-12-15','12:00:00'),end:at('2026-12-15','12:30:00')}:{});
+    const v=await h.view({},'o2'),p=h.ctl.previews.get(v.token);
+    a.equal(h.tokens(),1);a.equal(h.writes(),0);
+    a.equal(p.id,'m1');a.equal(p.ck,'mk1');a.equal(p.occId,'o2');a.equal(p.occCk,'ok2');
+    a.equal(p.recurrenceId,at('2026-12-14','09:00:00'));
+    a.equal(v.old.start,h.s.start);
+    a.deepEqual(JSON.parse(JSON.stringify(await h.ctl.confirm(v.token))),{accepted:true,verified:true,duplicate:false});
+    a.equal((await codeOf(h.ctl.confirm(v.token))).code,'PreviewExpired');
+    a.equal(h.tokens(),1);a.equal(h.writes(),1);
+  }
+});
+test('чужой Id или папка при повторном чтении не дают записать экземпляр',async()=>{
+  for(const [change,code] of [[{id:'other-id'},'InvalidResponse'],[{folder:'other-cal'},'WrongFolder']]){
+    const h=boot(),v=await h.view(),series=h.W.series;
+    h.W.series=(p,req)=>req.id==='o2'?{...series(p,req),...change}:series(p,req);
+    a.equal((await codeOf(h.ctl.confirm(v.token))).code,code);
+    a.equal(h.writes(),0);a.equal(h.journals.size,0);
+  }
+});
+test('совпадение нового времени не подтверждает запись при чужом Id или RecurrenceId',async()=>{
+  for(const change of [{id:'other-id'},{recurrenceId:at('2026-12-21','09:00:00')}]){
+    const h=boot(),v=await h.view(),series=h.W.series;
+    h.W.series=(p,req)=>req.id==='o2'&&h.writes()?{...series(p,req),...change}:series(p,req);
+    a.deepEqual(JSON.parse(JSON.stringify(await h.ctl.confirm(v.token))),{accepted:true,verified:false,duplicate:false});
+    a.equal(h.writes(),1);
+  }
+});
 
 test('«вся серия» отвергается отдельным кодом и не читает сервер',async()=>{
   const h=boot();
@@ -132,7 +215,7 @@ test('ответ получен, чтение не удалось: accepted бе
   const h=boot();
   const origCall=h.host.call;
   h.host.call=async(bb,auth,op,body)=>{
-    if(op==='GetItem'&&body&&body.kind==='calendar')throw Object.assign(new Error('timeout'),{code:'ErrorTimeoutExpired'});
+    if(op==='GetItem'&&body.id==='o2'&&h.writes())throw Object.assign(new Error('timeout'),{code:'ErrorTimeoutExpired'});
     return origCall(bb,auth,op,body);};
   const v=await h.view();
   const r=await h.ctl.confirm(v.token);
@@ -207,12 +290,12 @@ test('отмена одного экземпляра: DeleteItem, проверк
   a.equal(h.s.deleted,true);
   a.equal(h.pending().length,0);
 });
-test('отмена с потерей ответа: чтение подтверждает исчезновение без повторной отправки',async()=>{
+test('отмена с потерей ответа: одно исчезновение не подтверждает отмену и не снимает блокировку',async()=>{
   const h=boot({throwOn:(op,n)=>{if(op==='DeleteItem'){h.s.deleted=true;h.s.ck='mk3';} return op==='DeleteItem'?Object.assign(new Error('reset'),{code:'ECONNRESET'}):null;}});
   const v=await h.ctl.occCancelPreview('a@dept.invalid','m1',{date:'2026-12-14',audience:'SendToAllAndSaveCopy'});
   a.equal((await codeOf(h.ctl.confirm(v.token))).code,'OccurrenceUncertain');
-  const r=await h.ctl.occRecover('a@dept.invalid','m1',2,'2026-12-14');
-  a.deepEqual(JSON.parse(JSON.stringify(r)),{applied:true,verified:true});
+  a.equal((await codeOf(h.ctl.occRecover('a@dept.invalid','m1',2,'2026-12-14'))).code,'OccurrenceUncertain');
+  a.equal(h.pending().length,1);
   a.equal(h.calls.filter(c=>c.op==='DeleteItem').length,1);
 });
 test('журнал потерян после записи: чтение перед повтором не даёт второй команды',async()=>{
@@ -260,4 +343,94 @@ test('occPending показывает только незавершённые и
   a.equal(r2.applied,true,'изменение применено — блокировка снята');
   a.deepEqual(JSON.parse(JSON.stringify(await h.ctl.occPending('a@dept.invalid'))),[],'завершённое не числится незавершённым');
   a.equal(h.writes(),1,'повторной отправки не было');
+});
+/* ── безопасность записи одного экземпляра (NeverOverwrite и отказ по версии) ───────── */
+
+test('гонка в момент записи: сервер отвергает устаревший ChangeKey, перезаписи нет',async()=>{
+  /* Предпросмотр и проверка перед записью прошли, но между ними и POST мастер сменил версию:
+     локально это окно закрыть нельзя, защищает NeverOverwrite на стороне сервера. */
+  const h=boot({beforeWrite:(st,n)=>{if(n===1)st.ck='mk-raced';}});
+  const v=await h.view();
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'Stale');
+  a.equal(h.writes(),1,'попытка записи была ровно одна');
+  a.equal(h.s.start,'2026-12-14T09:00:00.000Z','чужое изменение не перезаписано');
+  a.equal(h.s.end,'2026-12-14T09:30:00.000Z');
+  a.equal(h.pending().length,0,'ожидание снято: повтор возможен только новым предпросмотром');
+  const sent=Object.values(h.journals.get('HASH-A')||{}).filter(e=>e.state==='sent');
+  a.equal(sent.length,0,'отвергнутая запись не записана как отправленная');
+  a.equal(h.calls.find(c=>c.op==='UpdateItem').body.ck,'mk1','в запросе был ChangeKey из предпросмотра');
+});
+test('негативный контроль: слепая перезапись (AlwaysOverwrite) действительно меняет экземпляр',async()=>{
+  /* Тот же сценарий, но поддельный сервер ведёт себя как прежний AlwaysOverwrite. Время
+     экземпляра меняется — значит утверждение предыдущего кейса проверяет реальное поведение,
+     а не пустоту. */
+  const h=boot({blindOverwrite:true,beforeWrite:(st,n)=>{if(n===1)st.ck='mk-raced';}});
+  const v=await h.view();
+  const r=await h.ctl.confirm(v.token);
+  a.equal(r.accepted,true);
+  a.equal(h.s.start,h.CHANGE.start,'слепая перезапись применяется — этот контроль не вакуумный');
+  a.notEqual(h.s.start,'2026-12-14T09:00:00.000Z');
+});
+test('отказ по версии на записи: все коды версии дают Stale, одна попытка, без «отправлено»',async()=>{
+  for(const f of ['ErrorIrresolvableConflict','ErrorStaleObject','ErrorInvalidChangeKey','ErrorChangeKeyRequired']){
+    const h=boot({staleFault:f,beforeWrite:(st,n)=>{if(n===1)st.ck='mk-raced';}});
+    const v=await h.view();
+    a.equal((await codeOf(h.ctl.confirm(v.token))).code,'Stale',f);
+    a.equal(h.writes(),1,f+': одна попытка');
+    a.equal(h.s.start,'2026-12-14T09:00:00.000Z',f+': перезаписи нет');
+    a.equal(h.pending().length,0,f+': ожидание снято');
+    a.equal(Object.values(h.journals.get('HASH-A')||{}).filter(e=>e.state==='sent').length,0,f+': нет ложного «отправлено»');
+  }
+});
+test('экземпляр исчез при записи: OccurrenceDeleted, ожидание снято',async()=>{
+  const h=boot({throwOn:(op,n)=>op==='UpdateItem'&&n===1?new Fault('ErrorItemNotFound'):null});
+  const v=await h.view();
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'OccurrenceDeleted');
+  a.equal(h.writes(),1);
+  a.equal(h.pending().length,0);
+});
+test('отказ доступа при записи: исходная ошибка пробрасывается, ожидание снято',async()=>{
+  const h=boot({throwOn:(op,n)=>op==='UpdateItem'&&n===1?new Fault('ErrorAccessDenied'):null});
+  const v=await h.view();
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'ErrorAccessDenied');
+  a.equal(h.writes(),1);
+  a.equal(h.pending().length,0);
+});
+test('отмена: ErrorItemNotFound сохраняет прежнее поведение и не выдаётся за удаление',async()=>{
+  const h=boot({throwOn:(op,n)=>op==='DeleteItem'&&n===1?new Fault('ErrorItemNotFound'):null});
+  const v=await h.ctl.occCancelPreview('a@dept.invalid','m1',{date:'2026-12-14',audience:'SendToAllAndSaveCopy'});
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'ErrorItemNotFound');
+  a.equal(h.calls.filter(c=>c.op==='DeleteItem').length,1);
+  a.equal(h.pending().length,0);
+});
+test('положительный контроль: без вмешательства запись применяется одной командой',async()=>{
+  const h=boot();
+  const v=await h.view();
+  const r=await h.ctl.confirm(v.token);
+  a.equal(r.accepted,true);
+  a.equal(h.writes(),1);
+  a.equal(h.s.start,h.CHANGE.start);
+  a.equal(h.pending().length,0);
+});
+test('неизвестный сбой (HTTP 500) при записи: OccurrenceUncertain и ожидание сохранено',async()=>{
+  const h=boot({throwOn:(op,n)=>op==='UpdateItem'&&n===1?new Fault('HTTP500'):null});
+  const v=await h.view();
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'OccurrenceUncertain');
+  a.equal(h.writes(),1);
+  a.equal(h.pending().length,1,'неизвестный исход оставляет ожидание для чтения, а не притворяется отказом');
+});
+test('после Stale тот же токен не даёт второй записи: нужен новый предпросмотр',async()=>{
+  const h=boot({beforeWrite:(st,n)=>{if(n===1)st.ck='mk-raced';}});
+  const v=await h.view();
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'Stale');
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'PreviewExpired','токен одноразовый');
+  a.equal(h.writes(),1,'повторной отправки нет');
+});
+test('отмена при устаревшей версии мастера: Stale до DeleteItem',async()=>{
+  const h=boot();
+  const v=await h.ctl.occCancelPreview('a@dept.invalid','m1',{date:'2026-12-14',audience:'SendToAllAndSaveCopy'});
+  h.s.ck='mk2';
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'Stale');
+  a.equal(h.calls.filter(c=>c.op==='DeleteItem').length,0,'удаления не было');
+  a.equal(h.pending().length,0);
 });
