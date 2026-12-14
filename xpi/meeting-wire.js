@@ -288,8 +288,171 @@ var MeetingWire = (() => {
     const q=proposal(p);if(comment(c))bad('CommentConflict');const body=q.comment?`<t:Body BodyType="Text">${esc(q.comment)}</t:Body>`:'';
     return wrap(`<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:Items><t:${type[action]}>${body}<t:ReferenceItemId Id="${ref(id)}" ChangeKey="${ref(ck)}"/><t:ProposedStart>${q.start}</t:ProposedStart><t:ProposedEnd>${q.end}</t:ProposedEnd></t:${type[action]}></m:Items></m:CreateItem>`);}
   function parseWrite(parser,xml,isNew){const [msg,...rest]=messages(parser,'CreateItem',xml);if(rest.length)bad('InvalidResponse');if(!isNew)return null;return key(one(one(msg,m,'Items'),t,'CalendarItem'));}
+  // Проверка существующей записи независима от сверки после CreateItem.
+  const personalFields=['item:ParentFolderId','item:Subject','item:Sensitivity','calendar:Start','calendar:End',
+    'calendar:Location','calendar:LegacyFreeBusyStatus','calendar:CalendarItemType','calendar:IsMeeting',
+    'calendar:IsCancelled','calendar:IsAllDayEvent','calendar:IsRecurring','calendar:Recurrence',
+    'calendar:Organizer','calendar:RequiredAttendees','calendar:OptionalAttendees','calendar:Resources',
+    'calendar:StartTimeZone','calendar:EndTimeZone','item:Categories','item:ReminderIsSet','item:ReminderMinutesBeforeStart'];
+  const readFields=(includeDescription,includeAttachments)=>[...personalFields,
+    ...(includeDescription===true?['item:Body']:[]),...(includeAttachments===true?['item:HasAttachments','item:Attachments']:[])];
+  function personalReadRequest(id,includeDescription=false,includeAttachments=false){
+    if(!syncToken(id,4096))bad('InvalidId');
+    const bodyType=includeDescription===true?'<t:BodyType>Text</t:BodyType>':'';
+    return wrap(`<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape>${bodyType}<t:AdditionalProperties>${shape(readFields(includeDescription,includeAttachments))}</t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="${ref(id)}"/></m:ItemIds></m:GetItem>`);
+  }
+  function checkPersonalElement(el){
+    const nil=el.getAttributeNS?.(xsi,'nil');
+    if(el.namespaceURI!==t||(nil!=null&&!['false','0'].includes(nil.trim())))bad('InvalidResponse');
+  }
+  function personalDays(f,from,to){
+    const id=f.StartTimeZone?.getAttribute('Id');
+    if(!id||f.StartTimeZone.textContent.trim()||
+      (f.EndTimeZone&&(f.EndTimeZone.getAttribute('Id')!==id||f.EndTimeZone.textContent.trim())))bad('InvalidResponse');
+    const timeZone=typeof EwsZones!=='undefined'&&Object.hasOwn(EwsZones,id)?EwsZones[id]:id;
+    if(!timeZone||!/^[A-Za-z]/.test(timeZone))bad('InvalidResponse');
+    let fmt;
+    try{
+      fmt=new Intl.DateTimeFormat('en-US',{timeZone,era:'short',year:'numeric',month:'2-digit',day:'2-digit',
+        hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    }catch{bad('InvalidResponse');}
+    // Проверяем обе полуночи отдельно: при переводе часов сутки не всегда равны 24 часам.
+    const midnight=v=>{
+      if(!v.endsWith('.0000000'))bad('InvalidResponse');
+      const p=Object.fromEntries(fmt.formatToParts(new Date(v.slice(0,19)+'Z')).map(x=>[x.type,x.value]));
+      if(p.era!=='AD'||p.year.length>4||p.hour!=='00'||p.minute!=='00'||p.second!=='00')bad('InvalidResponse');
+      return `${p.year.padStart(4,'0')}-${p.month}-${p.day}`;
+    };
+    const start=midnight(from),end=midnight(to);
+    if(start>=end)bad('InvalidResponse');
+    return {start,end,allDay:true};
+  }
+  function personalText(el,max=255){
+    const value=el?.textContent??'';
+    if(value.length>max||lone(value)||/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(value))bad('InvalidResponse');
+    return value;
+  }
+  function personalRead(parser,xml,includeDescription=false,includeAttachments=false,includeZones=false){
+    const invalid=()=>bad('InvalidResponse');
+    if(typeof xml!=='string')invalid();
+    // messages отбирает ответы по имени; соседний ответ другой операции тоже недопустим.
+    let doc;
+    const parsed={parseFromString:(source,type)=>(doc=parser.parseFromString(source,type))};
+    const [msg]=messages(parsed,'GetItem',xml);
+    const body=one(doc.documentElement,Ews.soap,'Body');
+    if(body.children.length!==1||one(one(body,m,'GetItemResponse'),m,'ResponseMessages').children.length!==1)invalid();
+    const items=one(msg,m,'Items');
+    if(items.children.length!==1)invalid();
+    const it=one(items,t,'CalendarItem');
+    const fields=(parent,allowed,containers=[],ignoreOthers=false)=>{
+      checkPersonalElement(parent);
+      const result=Object.create(null);
+      for(const el of parent.children){
+        if(ignoreOthers&&!allowed.includes(el.localName))continue;
+        checkPersonalElement(el);
+        const tag=el.localName;
+        if(!allowed.includes(tag)||result[tag]||(el.children.length&&!containers.includes(tag)))invalid();
+        result[tag]=el;
+      }
+      return result;
+    };
+    const allowed=readFields(includeDescription,includeAttachments).map(uri=>uri.split(':')[1]);
+    const f=fields(it,['ItemId',...allowed],['Organizer','Categories','Attachments']);
+    const id=f.ItemId?.getAttribute('Id'),ck=f.ItemId?.getAttribute('ChangeKey'),folder=f.ParentFolderId?.getAttribute('Id');
+    if(![id,ck,folder].every(v=>syncToken(v,4096))||f.ItemId.textContent.trim()||f.ParentFolderId.textContent.trim())invalid();
+    if(f.CalendarItemType?.textContent!=='Single'||f.Recurrence)invalid();
+    const day=f.IsAllDayEvent?.textContent.trim();
+    if(!['true','1','false','0'].includes(day))invalid();
+    for(const tag of ['IsMeeting','IsCancelled','IsRecurring']){
+      if(tag==='IsRecurring'&&!f[tag])continue;
+      if(!['false','0'].includes(f[tag]?.textContent.trim()))invalid();
+    }
+    // Даже неизвестный тип участника не должен исчезнуть при фильтрации адресов.
+    for(const tag of ['RequiredAttendees','OptionalAttendees','Resources'])if(f[tag]?.textContent.trim())invalid();
+    const start=f.Start?.textContent,end=f.End?.textContent;
+    const utc=v=>v&&v.length<=64&&!v.startsWith('0000-')&&slotInstant(v.replace(/\+00:00$/,'Z'));
+    const from=utc(start),to=utc(end);
+    if(!from||!to||from>=to)invalid();
+    const dates=day==='true'||day==='1'?personalDays(f,from,to):{start,end};
+    let organizer='';
+    if(f.Organizer){
+      const box=one(f.Organizer,t,'Mailbox');
+      if(f.Organizer.children.length!==1)invalid();
+      const mail=fields(box,['Name','EmailAddress','RoutingType','MailboxType','ItemId']);
+      if(mail.RoutingType&&mail.RoutingType.textContent.trim().toUpperCase()!=='SMTP')invalid();
+      organizer=address(mail.EmailAddress?.textContent);
+    }
+    const result={id,ck,folder,subject:personalText(f.Subject),...dates,location:personalText(f.Location),
+      busy:personalText(f.LegacyFreeBusyStatus,32),sensitivity:personalText(f.Sensitivity,32),organizer};
+    if(includeZones===true&&!dates.allDay){
+      for(const [key,el] of [['startTz',f.StartTimeZone],['endTz',f.EndTimeZone]]){
+        const zone=el?.getAttribute('Id');
+        if(typeof zone==='string'&&zone.length<=128&&!zone.endsWith(' ')&&
+          /^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(zone)&&!el.textContent.trim())result[key]=zone;
+      }
+    }
+    if(f.Body){
+      const truncated=f.Body.getAttribute('IsTruncated');
+      if(f.Body.getAttribute('BodyType')!=='Text'||(truncated!=null&&!['false','0'].includes(truncated.trim())))invalid();
+      result.description=personalText(f.Body,16000);
+    }
+    if(f.Categories)result.categories=personalCategories(f.Categories);
+    if(f.ReminderIsSet){
+      const value=f.ReminderIsSet.textContent.trim();
+      if(!['true','1','false','0'].includes(value))invalid();
+      result.reminderSet=value==='true'||value==='1';
+    }
+    const minutes=personalMinutes(f.ReminderMinutesBeforeStart);
+    if(result.reminderSet&&minutes!==undefined)result.reminderMinutes=minutes;
+    if(f.HasAttachments||f.Attachments){
+      const flag=f.HasAttachments?.textContent.trim(),entries=f.Attachments?.children??[];
+      if(f.HasAttachments&&!['true','1','false','0'].includes(flag))invalid();
+      const has=flag==='true'||flag==='1',files=[];
+      let partial=!f.HasAttachments||has!==(entries.length>0)||entries.length>ATT_MAX;
+      for(let i=0;i<entries.length&&i<ATT_MAX;i++){
+        const el=entries[i];
+        try{
+          if(!['FileAttachment','ItemAttachment'].includes(el.localName))invalid();
+          const {Name,Size}=fields(el,['Name','Size'],[],true);
+          const raw=Name?.textContent??'',name=raw.trim(),size=Size?.textContent??'';
+          if(!fileName(name)||/[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)||
+            !/^\d+$/.test(size)||Number(size)>ATT_SIZE)invalid();
+          files.push({name,size:Number(size)});
+        }catch(e){
+          if(!(e instanceof Fault)||e.code!=='InvalidResponse')throw e;
+          partial=true;
+        }
+      }
+      result.attachmentInfo={partial,files};
+    }
+    return result;
+  }
+  function personalCategories(box){
+    const invalid=()=>bad('InvalidResponse');
+    if(box){
+      if(box.children.length>20||(!box.children.length&&box.textContent.trim()))invalid();
+      for(const n of box.childNodes??[]){
+        if((n.nodeType===3||n.nodeType===4)&&n.textContent.trim())invalid();
+      }
+      const seen=new Set();
+      return Array.from(box.children,el=>{
+        checkPersonalElement(el);
+        if(el.localName!=='String'||el.children.length)invalid();
+        const value=personalText(el),key=value.trim();
+        if(!key||seen.has(key))invalid();
+        seen.add(key);
+        return value;
+      });
+    }
+  }
+  function personalMinutes(el){
+    if(!el)return undefined;
+    const value=el.textContent;
+    if(el.children.length||!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value)))bad('InvalidResponse');
+    return Number(value);
+  }
   // Readback of a personal appointment: the fields Outlook shows must match what was asked, without a second write.
-  const pfields=['item:ParentFolderId','item:Subject','item:Sensitivity','item:Categories','calendar:Start','calendar:End','calendar:IsAllDayEvent','calendar:LegacyFreeBusyStatus','calendar:CalendarItemType','calendar:IsCancelled','calendar:IsMeeting','calendar:ReminderIsSet','calendar:ReminderMinutesBeforeStart','calendar:Location','calendar:RequiredAttendees','calendar:OptionalAttendees','calendar:Resources'];
+  const pfields=['item:ParentFolderId','item:Subject','item:Sensitivity','item:Categories','calendar:Start','calendar:End','calendar:IsAllDayEvent','calendar:LegacyFreeBusyStatus','calendar:CalendarItemType','calendar:IsCancelled','calendar:IsMeeting','item:ReminderIsSet','item:ReminderMinutesBeforeStart','calendar:Location','calendar:RequiredAttendees','calendar:OptionalAttendees','calendar:Resources'];
   function personalCheckRequest(id){return wrap(`<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties>${shape([...pfields,'calendar:Recurrence','item:HasAttachments','item:Attachments'])}</t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="${ref(id)}"/></m:ItemIds></m:GetItem>`);}
   function personalAttachments(it){
     const boxes=kids(it,t,'Attachments');
@@ -322,23 +485,82 @@ var MeetingWire = (() => {
     /* Отсутствующий элемент — «сервер не сообщил», а не «совпало»: такой признак не подтверждает и не опровергает запись. */
     const val=tag=>kids(it,t,tag).length?txt(it,tag,2048):undefined;
     const itemType=val('CalendarItemType'),master=itemType==='RecurringMaster';
-    const flag=tag=>{const value=val(tag);if(!master)return value===undefined?undefined:value==='true';
-      if(value==='true'||value==='1')return true;if(value==='false'||value==='0')return false;return undefined;};
+    const unique=tag=>{
+      const matches=Array.from(it.children).filter(el=>el.localName===tag);
+      if(matches.length>1)bad('InvalidResponse');
+      if(matches.length)checkPersonalElement(matches[0]);
+      return matches[0];
+    };
+    const flag=tag=>{
+      const el=unique(tag);if(!el)return undefined;
+      const value=el.textContent.trim();
+      if(el.children.length||!['true','1','false','0'].includes(value))bad('InvalidResponse');
+      return value==='true'||value==='1';
+    };
     const blocks=kids(it,t,'Recurrence');if(blocks.length>1)bad('InvalidResponse');
     const rule=blocks.length?recurrence(blocks[0]):undefined;
     const guests=[],resources=[];let hasAttendees=false;
-    for(const f of ['RequiredAttendees','OptionalAttendees','Resources'])for(const group of kids(it,t,f))for(const x of kids(group,t,'Attendee')){hasAttendees=true;const box=kids(x,t,'Mailbox')[0],route=txt(box,'RoutingType',12),a=!route||route.toUpperCase()==='SMTP'?Ews.mail(txt(box,'EmailAddress',255)):'';if(a){guests.push(a);if(f==='Resources')resources.push(a);}}
-    const catsBlock=kids(it,t,'Categories')[0],cats=catsBlock?kids(catsBlock,t,'String').map(n=>(n.textContent||'').slice(0,255)):undefined;
-    const minutes=val('ReminderMinutesBeforeStart');
-    return {id,ck,folder,subject:val('Subject'),start:val('Start'),end:val('End'),location:val('Location'),itemType,isMeeting:flag('IsMeeting'),cancelled:flag('IsCancelled'),allDay:flag('IsAllDayEvent'),busy:val('LegacyFreeBusyStatus'),sensitivity:val('Sensitivity'),reminderSet:flag('ReminderIsSet'),reminderMinutes:minutes===undefined||(master&&!/^\d+$/.test(minutes))?undefined:Number(minutes),categories:cats,guests:[...new Set(guests)].sort(),resources:[...new Set(resources)].sort(),attachments:personalAttachments(it),...(master?{hasAttendees}:{}),...(rule?{recurrence:rule}:{})};}
+    for(const f of ['RequiredAttendees','OptionalAttendees','Resources']){
+      const group=unique(f);if(!group)continue;
+      if(!group.children.length&&group.textContent.trim())bad('InvalidResponse');
+      for(const x of group.children){
+        checkPersonalElement(x);
+        if(x.localName!=='Attendee')bad('InvalidResponse');
+        hasAttendees=true;
+        const box=kids(x,t,'Mailbox')[0],route=txt(box,'RoutingType',12);
+        const a=!route||route.toUpperCase()==='SMTP'?Ews.mail(txt(box,'EmailAddress',255)):'';
+        if(a){guests.push(a);if(f==='Resources')resources.push(a);}
+      }
+    }
+    let categories,reminderMinutes;
+    if(itemType==='Single'||master){
+      categories=personalCategories(unique('Categories'));
+      reminderMinutes=personalMinutes(unique('ReminderMinutesBeforeStart'));
+    }else{
+      const box=kids(it,t,'Categories')[0],minutes=val('ReminderMinutesBeforeStart');
+      if(box)categories=kids(box,t,'String').map(n=>(n.textContent||'').slice(0,255));
+      if(minutes!==undefined)reminderMinutes=Number(minutes);
+    }
+    const location=unique('Location');
+    if(location?.children.length)bad('InvalidResponse');
+    return {id,ck,folder,subject:val('Subject'),start:val('Start'),end:val('End'),location:location?.textContent,itemType,isMeeting:flag('IsMeeting'),cancelled:flag('IsCancelled'),allDay:flag('IsAllDayEvent'),busy:val('LegacyFreeBusyStatus'),sensitivity:val('Sensitivity'),reminderSet:flag('ReminderIsSet'),reminderMinutes,categories,guests:[...new Set(guests)].sort(),resources:[...new Set(resources)].sort(),attachments:personalAttachments(it),...(master||hasAttendees?{hasAttendees}:{}),...(rule?{recurrence:rule}:{})};}
   const common=['item:ParentFolderId','item:Subject','item:ResponseObjects','calendar:Start','calendar:End','calendar:IsCancelled','calendar:IsMeeting','calendar:CalendarItemType','calendar:MyResponseType','calendar:UID','calendar:Organizer','calendar:RequiredAttendees','calendar:OptionalAttendees','calendar:Resources','calendar:Location'];
-  function detailsRequest(id,kind,checkAllDay){if(!['calendar','request'].includes(kind))bad('InvalidItem');const extra=kind==='request'?['meeting:AssociatedCalendarItemId','meeting:IsOutOfDate','meeting:HasBeenProcessed','meeting:IsDelegated','meetingRequest:MeetingRequestType','message:InternetMessageId']:[];if(kind==='calendar'&&checkAllDay)extra.push('calendar:IsAllDayEvent');return wrap(`<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>${shape([...common,...extra,'item:HasAttachments','item:Attachments'])}</t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="${ref(id)}"/></m:ItemIds></m:GetItem>`);}
+  function detailsRequest(id,kind,checkAllDay){if(!['calendar','request'].includes(kind))bad('InvalidItem');const extra=kind==='request'?['meeting:AssociatedCalendarItemId','meeting:IsOutOfDate','meeting:HasBeenProcessed','meeting:IsDelegated','meetingRequest:MeetingRequestType','message:InternetMessageId']:[];if(kind==='calendar'&&checkAllDay)extra.push('calendar:IsAllDayEvent','calendar:StartTimeZone','calendar:EndTimeZone');return wrap(`<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>${shape([...common,...extra,'item:HasAttachments','item:Attachments'])}</t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="${ref(id)}"/></m:ItemIds></m:GetItem>`);}
   function details(parser,xml,kind,checkAllDay){const [msg,...rest]=messages(parser,'GetItem',xml);if(rest.length)bad('InvalidResponse');const it=one(one(msg,m,'Items'),t,kind==='request'?'MeetingRequest':'CalendarItem');const {id,ck}=key(it);ref(ck);const folder=one(it,t,'ParentFolderId').getAttribute('Id');ref(folder);
     const mail=x=>{const box=kids(x,t,'Mailbox')[0],route=txt(box,'RoutingType',12);return !route||route.toUpperCase()==='SMTP'?Ews.mail(txt(box,'EmailAddress',255)):'';};const guests=[],resources=[];for(const f of ['RequiredAttendees','OptionalAttendees','Resources'])for(const x of kids(kids(it,t,f)[0],t,'Attendee')){const a=mail(x);if(a){guests.push(a);if(f==='Resources')resources.push(a);}}
     const actions=Object.keys(type).filter(k=>kids(kids(it,t,'ResponseObjects')[0],t,type[k]).length);const proposable=kids(kids(it,t,'ResponseObjects')[0],t,'ProposeNewTime').length>0;const link=kids(it,t,'AssociatedCalendarItemId')[0]?.getAttribute('Id')||'';
     const days=checkAllDay?kids(it,t,'IsAllDayEvent'):[],day=days[0];
     const allDay=days.length===1&&!day.children.length&&!['true','1'].includes(day.getAttributeNS?.(xsi,'nil')?.trim())&&['true','1'].includes(day.textContent.trim());
-    return {id,ck,folder,kind,subject:txt(it,'Subject',255),start:txt(it,'Start',64),end:txt(it,'End',64),location:txt(it,'Location',255),org:mail(kids(it,t,'Organizer')[0]),guests:[...new Set(guests)].sort(),resources:[...new Set(resources)].sort(),uid:txt(it,'UID',2048),cancelled:txt(it,'IsCancelled',8)==='true',isMeeting:txt(it,'IsMeeting',8)==='true',itemType:txt(it,'CalendarItemType',32),mine:txt(it,'MyResponseType',32),actions,proposable,link,attachments:attachments(it),obsolete:txt(it,'IsOutOfDate')==='true'||txt(it,'MeetingRequestType')==='Outdated',processed:txt(it,'HasBeenProcessed')==='true',delegated:txt(it,'IsDelegated')==='true'||txt(it,'MeetingRequestType')==='PrincipalWantsCopy',internetId:kind==='request'?txt(it,'InternetMessageId',998):'',...(days.length?{allDay}:{})};}
+    return {id,ck,folder,kind,subject:txt(it,'Subject',255),start:txt(it,'Start',64),end:txt(it,'End',64),location:txt(it,'Location',255),org:mail(kids(it,t,'Organizer')[0]),guests:[...new Set(guests)].sort(),resources:[...new Set(resources)].sort(),uid:txt(it,'UID',2048),cancelled:txt(it,'IsCancelled',8)==='true',isMeeting:txt(it,'IsMeeting',8)==='true',itemType:txt(it,'CalendarItemType',32),mine:txt(it,'MyResponseType',32),actions,proposable,link,attachments:attachments(it),obsolete:txt(it,'IsOutOfDate')==='true'||txt(it,'MeetingRequestType')==='Outdated',processed:txt(it,'HasBeenProcessed')==='true',delegated:txt(it,'IsDelegated')==='true'||txt(it,'MeetingRequestType')==='PrincipalWantsCopy',internetId:kind==='request'?txt(it,'InternetMessageId',998):'',...(days.length?{allDay}:{}),
+      ...(kind==='calendar'&&allDay?{allDayDates:invitationDays(it)}:{})};}
+  // Смещение задаёт момент, но не заменяет неизвестный пояс календаря.
+  function invitationDays(it){
+    const field=tag=>{
+      const matches=Array.from(it.children).filter(el=>el.localName===tag),el=matches[0];
+      if(matches.length!==1||el.namespaceURI!==t)return null;
+      const nil=el.getAttributeNS?.(xsi,'nil');
+      return nil==null||['false','0'].includes(nil.trim())?el:null;
+    };
+    const bound=tag=>{
+      const el=field(tag),id=field(tag+'TimeZone')?.getAttribute('Id');
+      if(!el||el.children.length||!id||id.length>256)return null;
+      const timeZone=typeof EwsZones!=='undefined'&&Object.hasOwn(EwsZones,id)?EwsZones[id]:id;
+      if(!timeZone||!/^[A-Za-z]/.test(timeZone))return null;
+      const value=el.textContent;
+      const local=value.replace(/[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/,'Z');
+      if(local.startsWith('0000-')||!slotInstant(local))return null;
+      const ms=Date.parse(value);
+      if(!Number.isFinite(ms))return null;
+      let fmt;
+      try{fmt=new Intl.DateTimeFormat('en-US',{timeZone,era:'short',year:'numeric',month:'2-digit',day:'2-digit'});}
+      catch{return null;}
+      const p=Object.fromEntries(fmt.formatToParts(ms).map(x=>[x.type,x.value]));
+      if(p.era!=='AD'||p.year.length>4)return null;
+      return {ms,date:`${p.year.padStart(4,'0')}-${p.month}-${p.day}`};
+    };
+    const a=bound('Start'),b=bound('End');
+    return a&&b&&a.ms<b.ms&&a.date<b.date?{start:a.date,end:b.date}:null;
+  }
   function find(folder,field,value){const f=field==='marker'?marker:field==='internet'?'<t:FieldURI FieldURI="message:InternetMessageId"/>':bad('InvalidField');return wrap(`<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="2" Offset="0" BasePoint="Beginning"/><m:Restriction><t:IsEqualTo>${f}<t:FieldURIOrConstant><t:Constant Value="${esc(value)}"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:FolderId Id="${ref(folder)}"/></m:ParentFolderIds></m:FindItem>`);}
   function found(parser,xml,expected){const [msg,...rest]=messages(parser,'FindItem',xml);if(rest.length)bad('InvalidResponse');const root=one(msg,m,'RootFolder');if(!['1','true'].includes(root.getAttribute('IncludesLastItemInRange')))bad('Ambiguous');const containers=kids(root,t,'Items');if(!containers.length&&root.getAttribute('TotalItemsInView')==='0')return null;if(containers.length!==1)bad('InvalidResponse');const a=[...containers[0].children];if(!a.length)return null;if(a.length!==1)bad('Ambiguous');if(a[0].namespaceURI!==t||a[0].localName!==expected)bad('NotInvitation');return key(a[0]);}
   // SyncState — непрозрачный курсор: не декодируем и не меняем его при продолжении.
@@ -558,5 +780,5 @@ var MeetingWire = (() => {
   function cancelOccurrenceAck(parser,xml,expected){const msg=deleteMessage(parser,xml),items=kids(msg,m,'Items');
     const els=items.length===1?items[0].children:[],it=els.length===1?els[0]:null;
     return occurrenceProof(it?.namespaceURI===t&&['CalendarItem','ItemId'].includes(it.localName)?it:null,expected);}
-  return {draft,personalDraft,proposal,comment,create,personal,reply,response,folderRequest,parseFolder,detailsRequest,details,attachments,attachmentRequest,parseAttachment,attachmentWrites,parseWrite,personalCheckRequest,personalCheck,getAttachmentRequest,personalAttachmentContent,seriesRequest,series,masterFields,masterChange,masterRosterChange,scope,occurrenceId,occurrenceReadRequest,occurrenceChange,cancelOccurrence,occurrence,occurrenceAck,occurrenceRead,deleteAck,cancelOccurrenceAck,find,found,syncRequest,parseSync,messageId,address};
+  return {draft,personalDraft,proposal,comment,create,personal,reply,response,folderRequest,parseFolder,detailsRequest,details,invitationDays,attachments,attachmentRequest,parseAttachment,attachmentWrites,parseWrite,personalReadRequest,personalRead,personalCheckRequest,personalCheck,getAttachmentRequest,personalAttachmentContent,seriesRequest,series,masterFields,masterChange,masterRosterChange,scope,occurrenceId,occurrenceReadRequest,occurrenceChange,cancelOccurrence,occurrence,occurrenceAck,occurrenceRead,deleteAck,cancelOccurrenceAck,find,found,syncRequest,parseSync,messageId,address};
 })();

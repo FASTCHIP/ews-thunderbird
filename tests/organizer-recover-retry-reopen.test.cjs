@@ -18,7 +18,7 @@ function element(){return {value:'',textContent:'',hidden:false,disabled:false,d
  getAttribute(name){return this.attrs?.get(String(name))??null;},
  removeAttribute(name){this.attrs?.delete(String(name));}};}
 
-async function setup(reply,{recoveries=1,pageLock=false}={}){
+async function setup(reply,{recoveries=1,pageLock=false,kind='masterChange'}={}){
  const nodes=Object.fromEntries(['owner','status','writeWarning','orgEvent','orgPending','orgDetail',
   'orgAbout','orgLoad','orgMasterEdit',preview].map(id=>[id,element()]));
  const $=id=>nodes[id]??null,select=$('orgEvent');
@@ -33,9 +33,11 @@ async function setup(reply,{recoveries=1,pageLock=false}={}){
  let pending=true,finishRecovery;
  const recoveryResult=new Promise(resolve=>{finishRecovery=()=>resolve(reply);});
  const item=id=>({id,type:'Occurrence',title:original,start:'2030-07-01T09:00:00Z'});
+ const occurrence=kind.startsWith('occ');
  const methods={
-  orgList:()=>({items:[item('other-1'),item(row)],pending:pending?[{id:master,kind:'masterChange'}]:[]}),
-  occPending:()=>[],
+  orgList:()=>({items:[item('other-1'),item(row)],pending:pending&&!occurrence?[{id:master,kind}]:[]}),
+  occPending:()=>pending&&occurrence?[{id:master,kind,index:1,date:'2030-07-01'}]:[],
+  occRecover:()=>recoveryResult,
   orgInspect:()=>({kind:'seriesReadOnly',id:master,stamp:'a'.repeat(64),owner,
    subject:!pending&&reply.verified?changed:original,canChange:!pending,...(pending?{pending:true}:{}),
    startLocal:'2030-07-01 09:00',endLocal:'2030-07-01 10:00',startTz:'UTC',
@@ -50,14 +52,14 @@ async function setup(reply,{recoveries=1,pageLock=false}={}){
   assert.fail(`Неожиданный вызов API: ${String(name)}`);
  };}});
  const ctx=vm.createContext({$,api,document:{createElement:element},work:fn=>fn(),
-  tell:text=>{$('status').textContent=text;},RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+  tell:text=>{$('status').textContent=text;},localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
  if(pageLock){
   const page=readFileSync('xpi/meetings.js','utf8');
   const start=page.indexOf('function lock(on){'),end=page.indexOf('function dates(',start);
   assert.ok(start>=0&&end>start);
   ctx.document.querySelectorAll=selector=>selector==='button'
    ?$('orgPending').children.flatMap(box=>box.children):[];
-  vm.runInContext(`let busy=false,fromMessage=false,pending=null,pendingAttachmentFocus=null;
+  vm.runInContext(`let busy=false,fromMessage=false,pending=null,pendingAttachmentFocus=null,personalBrowser=null;
    function syncPersonalRecurrenceDisabled(){} function syncMeetingRecurrenceDisabled(){} function syncMeetingDates(){} function tellOccurrence(){}
    ${page.slice(start,end)}`,ctx,{filename:'meetings.js'});
  }
@@ -121,6 +123,30 @@ test('Без ChangeKey карточка и редактор закрываютс
   assert.deepEqual(calls,[...initial,recoverCall,...listCalls]);
   assert.equal(calls.filter(([name])=>name==='orgInspect').length,1,'Карточку никто не переоткрывает');
  });
+});
+
+test('Сохранённый обработчик удалённой кнопки не начинает проверку и не закрывает карточку',async()=>{
+ const {$,calls,finishRecovery}=await setup({verified:true,kind:'masterChange'});
+ const check=$('orgPending').children[0].children[0].onclick;
+ $('orgPending').replaceChildren();
+ finishRecovery();
+ await check();
+ assert.deepEqual(calls,[...listCalls,inspectCall]);
+ assert.equal($('orgDetail').hidden,false);
+});
+
+for(const kind of ['change','cancel','masterChange','occChange','occCancel'])
+test(`Проверка ${kind}: один запрос, поздний ответ не сбрасывает заново открытую карточку`,async()=>{
+ const {$,calls,finishRecovery}=await setup({verified:true,applied:true,kind},{kind});
+ const check=$('orgPending').children[0].children[0].onclick;
+ const first=check(),duplicate=check();
+ await $('orgLoad').onclick();
+ finishRecovery();
+ await Promise.all([first,duplicate]);
+ const read=kind.startsWith('occ')?['occRecover',owner,master,1,'2030-07-01']:recoverCall;
+ assert.deepEqual(calls,[...listCalls,inspectCall,read,inspectCall]);
+ assert.equal($('orgDetail').hidden,false);
+ assert.equal($('orgEvent').value,row);
 });
 
 test('Повторный клик ждёт новой кнопки из обновлённого списка',async()=>{

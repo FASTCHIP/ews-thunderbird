@@ -5,7 +5,7 @@ const {readFileSync}=require('node:fs');
 const vm=require('node:vm');
 
 const ctx=vm.createContext({});
-for(const name of ['core.js','meeting-wire.js','meeting-controller.js']){
+for(const name of ['zones.js','core.js','meeting-wire.js','meeting-controller.js']){
   const file='xpi/'+name;
   vm.runInContext(readFileSync(file,'utf8'),ctx,{filename:file});
 }
@@ -73,7 +73,7 @@ function checkCalendarRequest(item){
   const original=W.detailsRequest(calendar.id,'calendar');
   assert.equal(original.includes(field),false);
   assert.ok(item.xml.includes(field));
-  assert.equal(item.xml.replace(field,''),original);
+  assert.equal(item.xml.replace(field+'<t:FieldURI FieldURI="calendar:StartTimeZone"/><t:FieldURI FieldURI="calendar:EndTimeZone"/>',''),original);
 }
 
 test('приглашение из календаря на весь день: GetItem запрашивает флаг, view возвращает true',async()=>{
@@ -84,7 +84,7 @@ test('приглашение из календаря на весь день: Get
   assert.equal(view.allDay,true);
 });
 
-test('встреча со временем: в GetItem только новое поле чтения, view прежний',async()=>{
+test('встреча со временем: в GetItem только новые поля чтения, view прежний',async()=>{
   const h=boot({day:'false'});
   const view=await h.inspect(calendar);
   assert.equal(h.items.length,1);
@@ -112,4 +112,54 @@ test('без IsAllDayEvent свойство отсутствует и в раз�
   assert.equal(Object.hasOwn(h.parseCalendar(),'allDay'),false);
   assert.equal(Object.hasOwn(view,'allDay'),false);
   assert.deepEqual(plain(view),h.timedView);
+});
+
+function details(fields,kind='calendar',check=true){
+  const item=T(kind==='calendar'?'CalendarItem':'MeetingRequest',[
+    itemId('event'),T('ParentFolderId',[],{Id:'folder'}),...fields]);
+  return W.details({parseFromString:()=>envelope('GetItem',M('Items',[item]))},'event',kind,check);
+}
+const bounds=(start='2025-03-29T21:00:00Z',end='2025-03-30T21:00:00Z',a='Russian Standard Time',b=a)=>[
+  T('Start',start),T('End',end),T('StartTimeZone',[T('Periods',[T('Period','описание')])],{Id:a}),T('EndTimeZone',[],{Id:b})];
+const day=T('IsAllDayEvent','true');
+test('details: московская полночь, переход на летнее время и независимые пояса со смещениями',()=>{
+  for(const [fields,start,end] of [
+    [bounds(),'2025-03-30','2025-03-31'],
+    [bounds('2025-03-09T05:00:00Z','2025-03-10T04:00:00Z','America/New_York'),'2025-03-09','2025-03-10'],
+    [bounds('2025-03-29T19:00:00-02:00','2025-04-01T01:00:00+05:00','Europe/Moscow','Asia/Dubai'),'2025-03-30','2025-04-01']
+  ]){
+    const d=details([day,...fields]);
+    assert.deepEqual([d.id,d.ck,d.folder,d.allDay,d.start,d.end],['event','ck-event','folder',true,fields[0].textContent,fields[1].textContent]);
+    assert.deepEqual({...d.allDayDates},{start,end});
+  }
+});
+test('details: обе границы и оба пояса обязательны, однозначны и действительны',()=>{
+  const invalid=fields=>{
+    const d=details([day,...fields]);
+    assert.equal(d.allDay,true);
+    assert.equal(d.allDayDates,null);
+  };
+  const fields=bounds('2025-03-30T00:00:00+03:00','2025-03-31T00:00:00+03:00');
+  for(const el of fields){
+    const rest=fields.filter(x=>x!==el);
+    invalid(rest);
+    invalid([...fields,el]);
+    invalid([...rest,{...el,getAttributeNS:()=> ' 1 '}]);
+    invalid([...rest,{...el,namespaceURI:'urn:other'}]);
+    if(el.localName.endsWith('Zone')){
+      for(const Id of [undefined,'','Unknown/Zone','+03:00'])invalid([...rest,T(el.localName,[],{Id})]);
+    }else{
+      for(const textContent of ['2025-02-30T00:00:00Z','2025-03-30T00:00:00','2025-03-30T00:00:00+14:01','invalid'])invalid([...rest,{...el,textContent}]);
+      invalid([...rest,{...el,children:[T('Other',el.textContent)]}]);
+    }
+  }
+  invalid(bounds('2025-03-30T00:00:00Z','2025-03-30T01:00:00Z','UTC'));
+  invalid(bounds('2025-03-30T02:00:00Z','2025-03-30T01:00:00Z','America/New_York','UTC'));
+});
+test('details: без флага, для timed, письма и без опции даты не добавляются',()=>{
+  const fields=bounds();
+  for(const d of [details(fields),details([T('IsAllDayEvent','false'),...fields]),
+    details([day,...fields],'request'),details([day,...fields],'calendar',false)]){
+    assert.equal(Object.hasOwn(d,'allDayDates'),false);
+  }
 });

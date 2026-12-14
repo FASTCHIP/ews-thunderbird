@@ -6,6 +6,9 @@ const vm=require('node:vm');
 
 const organizer='xpi/organizer-ui.js',planner='xpi/planner-ui.js';
 const source=readFileSync(organizer,'utf8');
+const note=readFileSync('xpi/meetings.js','utf8').match(/^function externalNote\(v\)\{[\s\S]{1,1500}?^\}(?=\nconst occurrenceUncertainText=)/m);
+assert.ok(note,'Не найдена функция externalNote');
+const unknown='Внешние адреса: статус неизвестен (список доменов организации не задан).';
 function withoutRefusalReset(){
  const line='   if(card.needsFreshSlot)PlannerUI.invalidate?.();\n';
  assert.equal(source.split(line).length,2,'Однозначное место мутации сброса');
@@ -83,6 +86,7 @@ async function setup(firstReply,firstPost=false){
  const formatLocal=d=>new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
  const ctx=vm.createContext({$,api,document,formatLocal,addresses:value=>value.split(',').filter(Boolean),
   RosterUI:{clear(){}},tell:text=>{$('status').textContent=text;},work:fn=>fn()});
+ vm.runInContext('let knownDomains=null;\n'+note[0],ctx,{filename:'xpi/meetings.js'});
  vm.runInContext(plannerSource,ctx,{filename:planner});vm.runInContext(script,ctx,{filename:organizer});
  ctx.PlannerUI.bind();ctx.OrganizerUI.bind();await $('orgLoad').click();
  const control=name=>$('orgMasterRoster'+name);
@@ -125,6 +129,7 @@ for(const [name,reply,text,posted] of cases)test(`Отказ состава (${n
  assert.match(h.$('planMessage').textContent,recheck);
  assert.equal(button.hidden,true);assert.equal(button.disabled,true);
  assert.equal(h.control('Result').hidden,true);assert.ok(!h.document.body.textContent.includes(token(1)));
+ assert.ok(!h.control('').textContent.includes(unknown));
  await button.fire('click');
  assert.deepEqual(h.calls.map(([name])=>name),['orgInspect','availability','orgMasterRosterPreview','orgMasterConfirm']);
  assert.deepEqual(h.calls.at(-1),['orgMasterConfirm',token(1)]);
@@ -148,8 +153,15 @@ for(const [name,reply,text,posted] of cases)test(`Отказ состава (${n
 for(const edit of ['адреса','notifyAll'])test(`После отказа правка «${edit}» требует заново проверить и выбрать время`,async()=>{
  const h=await setup(()=>{throw code('SlotChanged');});await h.confirm();
  await h.check();await h.pick();await h.preview();
+ const audience=h.control('Audience');
+ assert.equal(h.control('').textContent.split(unknown).length,2,'Одна строка о внешних адресах');
+ const line=audience.children.at(-1);
+ assert.equal(line.tag,'p');assert.equal(line.textContent,unknown);
+ assert.ok(line.isConnected&&!walk(h.document.body).some(n=>n.hidden&&n.contains(line)));
  if(edit==='адреса'){h.editor.value=added;await h.editor.fire('input');}
  else{const notify=h.control('NotifyAll');notify.checked=true;await notify.fire('change');}
+ assert.equal(line.isConnected,false);
+ assert.ok(!h.control('').textContent.includes(unknown));
  assert.equal(h.ui.guard(),null);await blocked(h);
  const from=h.calls.length;
  await h.check();await h.pick();await h.preview();await h.confirm();

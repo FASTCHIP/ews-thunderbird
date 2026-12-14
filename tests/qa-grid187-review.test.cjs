@@ -22,7 +22,7 @@ const letter={kind:'request',internetId:header},calendar={kind:'calendar',id};
 const file={kind:'file',id:'file',name:'отчёт.txt',size:5,type:'text/plain'};
 const info={owner,organizer,subject:'Встреча',start,end,actions:['accept'],attachments:{count:1,listed:[file]}};
 const inspect=['inspect'],mail=[inspect,['sendMessage',{type:'exchange-mail-context',key:'fixture'}],['meetMail',account,header]];
-const fallback=['meetProposalMail',account,header],calendarLoad=[inspect,['meetList',key],['meetInspect',key,calendar]];
+const fallback=['meetProposalMail',account,header],calendarLoad=[inspect,['meetList',key,true],['meetInspect',key,calendar]];
 const fail=error=>()=>{throw error;};
 const coded=(code,message)=>Object.assign(new Error(message),{code});
 const bytes=(actual,expected,label)=>assert.deepEqual(Buffer.from(actual,'utf8'),Buffer.from(expected,'utf8'),label);
@@ -92,14 +92,24 @@ async function checkOccurrence(error,recognized,stage,script){
   await $('tabOrg').onclick();$('orgEvent').value=id;$('occDate').value=date;$('occAudience').value=audience;
   const list=[['orgList',key],['occPending',key]];
   const expected=[inspect,...list,['refresh',key],['orgList',key],['occCancelPreview',key,id,{scope:'occurrence',date,audience}]];
+  const [selected]=$('orgEvent').selectedOptions;
+  assert.equal(selected?.value,id);
   await $('occCancelPreview').onclick();
+  if(stage==='preview'&&recognized){
+    bytes($('occMessage').textContent,uncertain,'OccurrenceUncertain: видимый исход');
+    expected.push(...list);
+  }
   h.expect(expected);
   if(stage==='confirm'){
     assert.equal($('review').hidden,false);
     const first=$('send').onclick();await $('send').onclick();await first;
-    expected.push(['meetConfirm',token]);if(!recognized)expected.push(...list);
+    expected.push(['meetConfirm',token],...list);
   }
   await $('send').onclick();
+  if(recognized){
+    assert.strictEqual($('orgEvent').selectedOptions[0],selected,'Обновляется только журнал');
+    assert.equal($('orgPending').children.length,0);
+  }
   bytes($('occMessage').textContent,recognized?uncertain:(stage==='preview'?previewPrefix:'')+error.message,'OccurrenceUncertain: видимый исход');
   assert.equal($('review').hidden,true);
   h.expect(expected,'OccurrenceUncertain: нет повтора preview/confirm');
@@ -171,7 +181,7 @@ test('api.js соответствует обоим байтовым снимка
   assert.equal(sha(apiSource.slice(first,last)),'4364e429180755db056c4f8b8dc3d08844786559d00ef1e3491d2808488819f0','Карта grid186');
   const rest=substitute(substitute(apiSource,mapStart,'const msg={'),
     "ProposeAllDay:'Для встречи на весь день предложить другое время нельзя. Отправьте ответ без предложения.',",'');
-  assert.equal(sha(rest),'7daf4779be4595f3ae58fcb488eebb0ad0035e7b6a7e604289454e297962276d','Остаток прежнего API');
+  assert.equal(sha(rest),'72357b54c0d7b0bdf216ae73e831e186daf9e291cbc23b19b8f9992dc9d32fab','Остаток API с personalList и personalInspect');
 });
 
 class ExtensionError extends Error{}

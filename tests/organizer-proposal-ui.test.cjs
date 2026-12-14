@@ -53,18 +53,18 @@ function dom() {
   return {$, document};
 }
 
-function harness() {
+function harness(preview = view, domains = ['dept.invalid']) {
   const calls = [];
   const contexts = new Map(Object.entries(headers));
   let finishConfirm;
   const confirmation = new Promise(resolve => { finishConfirm = resolve; });
   const methods = {
-    inspect: () => ({cfg: {domains: ['dept.invalid']}, calendars: [
+    inspect: () => ({cfg: {domains}, calendars: [
       {key: 'other@dept.invalid', mail: 'other@dept.invalid'}, {key: owner, mail: owner},
     ]}),
     meetMail: () => { throw new Error(invitationError); },
-    meetProposalMail: (_account, header) => header === headers.proposal ? {key: owner, view} : null,
-    orgList: () => ({items: [{id: 'meeting-1', start: old.start, title: old.subject}], pending: []}),
+    meetProposalMail: (_account, header) => header === headers.proposal ? {key: owner, view: preview} : null,
+    orgList: () => ({items: [{id: 'meeting-1', start: preview.old.start, title: preview.old.subject}], pending: []}),
     occPending: () => [],
     meetConfirm: () => confirmation,
   };
@@ -104,21 +104,97 @@ function openingCalls(key) {
   ];
 }
 
-function checkPreview($) {
+const computerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+test('предложение из письма: повторный час в Нью-Йорке', async () => {
+  const previous = process.env.TZ;
+  const originalZone = computerZone();
+  try {
+    process.env.TZ = 'America/New_York';
+    assert.equal(computerZone(), 'America/New_York');
+    const before = {...old, start: '2026-11-01T05:10:00.000Z', end: '2026-11-01T05:40:00.000Z'};
+    const after = {start: '2026-11-01T06:10:00.000Z', end: '2026-11-01T06:40:00.000Z'};
+    const h = harness({...view, ...after, old: before, proposal: {...view.proposal, ...after}});
+    const $ = await h.open('proposal');
+    checkPreview($, range(before, 'UTC-04:00'), range(after, 'UTC-05:00'));
+    assert.deepEqual(h.calls, openingCalls('proposal'));
+    $('cancel').onclick();
+    await tick();
+    assert.equal($('review').hidden, true);
+    assert.deepEqual(h.calls, openingCalls('proposal'), 'отмена не вызывает запись');
+  } finally {
+    process.env.TZ = previous ?? originalZone;
+    if (previous === undefined) delete process.env.TZ;
+    assert.equal(computerZone(), originalZone);
+  }
+});
+
+function expectedOffset(date) {
+  const parts = new Intl.DateTimeFormat('en-US', {timeZoneName: 'longOffset'}).formatToParts(date);
+  const name = parts.find(part => part.type === 'timeZoneName').value;
+  return name === 'GMT' ? 'UTC+00:00' : name.replace(/^GMT/, 'UTC');
+}
+
+function range({start, end}, offset) {
+  return [start, end].map(value => {
+    const date = new Date(value);
+    return `${date.toLocaleString()} ${offset ?? expectedOffset(date)}`;
+  }).join(' — ');
+}
+
+function checkPreview($, before = range(old), after = range(proposed)) {
   assert.equal($('owner').value, owner);
   assert.equal($('owner').disabled, true);
   assert.equal($('review').hidden, false, $('status').textContent);
   assert.equal($('controls').hidden, true);
   assert.equal($('send').disabled, false);
   assert.equal($('send').textContent, 'Отправить обновление всем');
-  const range = ({start, end}) => `${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()}`;
   const lines = $('reviewText').textContent.split('\n');
+  const index = lines.findIndex(line => line.startsWith('Было:'));
+  assert.ok(index > 0, lines.join('\n'));
+  assert.deepEqual(lines.slice(index - 1, index + 2), [
+    `Часовой пояс компьютера: ${computerZone()}`,
+    `Было: ${before}`,
+    `Будет: ${after}`,
+  ]);
   for (const line of [
-    `Было: ${range(old)}`,
-    `Будет: ${range(proposed)}`,
     `Предложил участник: ${respondent} (ответ: Предварительно принял)`,
     'Принятие изменит время для всех и разошлёт обновление всем участникам.',
+    `Получатели: ${respondent}, colleague@dept.invalid`,
   ]) assert.ok(lines.includes(line), `Нет строки «${line}» в предпросмотре:\n${lines.join('\n')}`);
+}
+
+const room = 'room@outside.invalid';
+for (const {title, preview, domains, expected} of [
+  {
+    title: 'внутренний участник предложил время, обновление получат внешний коллега и переговорная',
+    preview: {...view, recipients: [respondent, 'colleague@outside.invalid', room], resources: [room]},
+    expected: 'Внешние адреса (вне доменов организации): colleague@outside.invalid, room@outside.invalid',
+  },
+  {
+    title: 'домены организации не заданы', preview: view, domains: [],
+    expected: 'Внешние адреса: статус неизвестен (список доменов организации не задан).',
+  },
+  {
+    title: 'все получатели внутренние', preview: view,
+    expected: 'Внешних адресов нет: все получатели в доменах организации.',
+  },
+]) {
+  test(`предложение из письма: ${title}`, async () => {
+    const h = harness(preview, domains);
+    const $ = await h.open('proposal');
+    assert.equal($('review').hidden, false, $('status').textContent);
+    const lines = $('reviewText').textContent.split('\n');
+    assert.ok(lines.includes(`Предложил участник: ${respondent} (ответ: Предварительно принял)`));
+    assert.ok(lines.includes(`Получатели: ${preview.recipients.join(', ')}`));
+    if (preview.resources.length) assert.ok(lines.includes(`Ресурсы: ${room}`));
+    $('cancel').onclick();
+    await tick();
+    assert.equal($('review').hidden, true);
+    assert.equal($('controls').hidden, false);
+    assert.deepEqual(h.calls, openingCalls('proposal'), 'возврат без подтверждения не вызывает запись');
+    assert.deepEqual(lines.filter(line => line.startsWith('Внешн')), [expected]);
+  });
 }
 
 test('предложение из письма: точный предпросмотр без записи, отмена не оставляет подтверждения', async () => {

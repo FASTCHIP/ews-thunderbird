@@ -14,7 +14,7 @@ const vm=require('node:vm');
 const crypto=require('node:crypto');
 
 /* SHA-256 байт tests/golden/wire-golden.json: защита от молчаливой правки золота. */
-const GOLDEN_SHA256='92e47fd12428bb29cf609d7fdc634935b954ef694df405e41b4ce43da40fd571';
+const GOLDEN_SHA256='edc9540f5d92c431e1def0688ec63cc58cf25809ecd886ce16fd3f1e382ae09e';
 
 /* Модули провода, каждый обязан быть покрыт хотя бы одним случаем. */
 const MODULE_PREFIXES=[['MeetingWire','meeting-wire'],['PlannerWire','planner-wire'],['OrganizerWire','organizer-wire'],['RosterWire','roster-wire']];

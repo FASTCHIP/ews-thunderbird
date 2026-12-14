@@ -189,3 +189,35 @@ for(const edit of [false,true])for(const [field,value,changed] of [
  assert.equal($('review').hidden,true);
  assert.equal(calls.filter(([name])=>name==='availability').length,2);
 });
+
+test('Правка: после смены длительности только выбор нового слота снимает предупреждение',async()=>{
+ const {$,ui,calls,submit}=await setup(true);
+ const from=calls.length,warning='Время выбрано вручную без проверки занятости.';
+ async function review(guard){
+  const before=calls.length;
+  await submit();
+  assert.equal($('review').hidden,false);
+  assert.deepEqual(calls.slice(before).map(call=>call[0]),['orgPreview']);
+  assert.deepEqual(calls.at(-1).at(-1),guard);
+  const lines=$('reviewText').textContent.split('\n').filter(line=>line===warning);
+  await $('cancel').fire('click');
+  assert.equal($('review').hidden,true);
+  return lines;
+ }
+ await $('planCheck').fire('click');
+ await $('planChoices').children[0].fire('click');
+ assert.equal(ui.guard().spec.duration,60);
+ $('planDuration').value='90';await $('planDuration').fire('input');
+ assert.equal($('rosterTimeGate').hidden,false);
+ await $('rosterManualTime').fire('click');
+ const manual=await review({});
+ await $('planCheck').fire('click');
+ const spec=calls.at(-1)[2];
+ assert.equal(spec.duration,90);
+ assert.equal(ui.guard(),null);
+ const rechecked=await review({});
+ await $('planChoices').children[0].fire('click');
+ const picked=await review({spec,optionalConflicts:[]});
+ assert.deepEqual(calls.slice(from).map(call=>call[0]),['availability','orgPreview','availability','orgPreview','orgPreview']);
+ assert.deepEqual({manual,rechecked,picked},{manual:[warning],rechecked:[warning],picked:[]});
+});

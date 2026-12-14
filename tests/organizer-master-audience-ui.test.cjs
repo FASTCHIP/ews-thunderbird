@@ -14,21 +14,24 @@ const card={kind:'seriesReadOnly',id:'master-1',stamp:'a'.repeat(64),canChange:t
  exceptions:{modified:0,deleted:0},roster:{addresses:[],resources:[]}};
 const confirmId='orgMasterConfirmBtn',resultId='orgMasterConfirmMessage',messageId='orgMasterMessage';
 const unchanged='Ничего не сохранено и не отправлено.';
+const unknownOwner='Ящик организатора: не указан';
 const changes=['Тема: Старая тема → Новая тема','Место: Старое место → Новое место'];
 const allMode='Уведомления: всех участников с сохранением копии.';
+const summary='Сводка внешних адресатов.';
 
 async function harness(reply){
  const nodes=new Map('status owner orgEvent orgPanel orgDetail orgMasterEdit orgMasterSubject orgMasterLocation orgMasterAudience orgMasterPreviewBtn'.split(' ')
   .concat(confirmId,resultId,messageId).map(id=>[id,{value:'',textContent:'',hidden:false,disabled:false,dataset:{},children:[],
    replaceChildren(){this.children=[];}}]));
  const $=id=>nodes.get(id);
- const previews=[],confirms=[];
+ const previews=[],confirms=[],noteCalls=[];
+ const externalNote=(...args)=>{noteCalls.push(structuredClone(args));return '\n'+summary;};
  const api={orgInspect:async()=>card,orgList:async()=>({items:[],pending:[]}),occPending:async()=>[],
   orgMasterPreview:async(key,id,stamp,draft)=>{
    previews.push([key,id,stamp,structuredClone(draft)]);
-   return {old,values,token,audience:draft.audience,...await reply(draft.audience)};
+   return {old,values,token,audience:draft.audience,recipients:[m,b],resources:[b],...await reply(draft.audience)};
   },orgMasterConfirm:async value=>{confirms.push(value);return {verified:false};}};
- const ctx=vm.createContext({$,api,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const ctx=vm.createContext({$,api,externalNote,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
  vm.runInContext(source,ctx,{filename:'xpi/organizer-ui.js'});
  ctx.OrganizerUI.bind();
  $('owner').value='owner';$('orgEvent').value='occurrence-1';
@@ -39,7 +42,7 @@ async function harness(reply){
   await $('orgMasterPreviewBtn').onclick();
   assert.deepEqual(previews.at(-1),['owner',card.id,card.stamp,{audience,...values}]);
  };
- return {$,preview,confirm:()=>$(confirmId).onclick(),confirms};
+ return {$,preview,confirm:()=>$(confirmId).onclick(),confirms,noteCalls};
 }
 
 const z='z@example.invalid',a='a@example.invalid',m='m@example.invalid',b='b@example.invalid';
@@ -49,9 +52,10 @@ for(const {mode,groups,lines} of [
  {mode:none,groups:{notified:[],silent:[z,m,b,a]},lines:['Уведомления: никого не уведомлять.',
   'Письмо уйдёт: —','Без уведомления: z@example.invalid, m@example.invalid, b@example.invalid, a@example.invalid']}
 ])test(`${mode}: обе группы в порядке ответа, подтверждение передаёт токен`,async()=>{
- const h=await harness(()=>({audienceGroups:groups}));
+ const h=await harness(()=>({owner:'preview@example.invalid',audienceGroups:groups}));
  await h.preview(mode);
- assert.equal(h.$(messageId).textContent,[...changes,...lines,unchanged].join('\n'));
+ assert.equal(h.$(messageId).textContent,['Ящик организатора: preview@example.invalid',...changes,...lines,summary,unchanged].join('\n'));
+ assert.deepEqual(h.noteCalls,[[{recipients:groups.notified}]]);
  assert.equal(h.$(confirmId).hidden,false);
  assert.equal(h.$(confirmId).disabled,false);
  assert.deepEqual(h.confirms,[]);
@@ -62,15 +66,26 @@ for(const {mode,groups,lines} of [
 test('Без audienceGroups остаётся прежняя строка режима',async()=>{
  const h=await harness(()=>({}));
  await h.preview(all);
- assert.equal(h.$(messageId).textContent,[...changes,allMode,unchanged].join('\n'));
+ assert.equal(h.$(messageId).textContent,[unknownOwner,...changes,allMode,unchanged].join('\n'));
+ assert.deepEqual(h.noteCalls,[]);
  assert.equal(h.$(confirmId).hidden,false);
+});
+
+test('Некорректный ящик предпросмотра не заменяется ящиком карточки или формы',async()=>{
+ for(const owner of ['', ' \t ',null,[a],`${a}\n${b}`,`${a}\r${b}`,`${a}\r\n`,`${a}\u2028${b}`,`${a}\u2029${b}`]){
+  const h=await harness(()=>({owner}));
+  await h.preview(all);
+  assert.equal(h.$(messageId).textContent,[unknownOwner,...changes,allMode,unchanged].join('\n'));
+  assert.equal(h.$(confirmId).disabled,false);
+ }
 });
 
 test('Если одна из групп не массив, оба списка пропускаются',async()=>{
  for(const groups of [{notified:z,silent:[a]},{notified:[z],silent:a}]){
   const h=await harness(()=>({audienceGroups:groups}));
   await h.preview(all);
-  assert.equal(h.$(messageId).textContent,[...changes,allMode,unchanged].join('\n'));
+  assert.equal(h.$(messageId).textContent,[unknownOwner,...changes,allMode,unchanged].join('\n'));
+  assert.deepEqual(h.noteCalls,[]);
   assert.equal(h.$(confirmId).disabled,false);
  }
 });

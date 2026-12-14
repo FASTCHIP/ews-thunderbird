@@ -112,6 +112,54 @@ function boot(fields=master){
   return {ctl,writes,parser,preview:input=>ctl.previewPersonal(OWNER,input)};
 }
 
+const cats=(...values)=>el(t,'Categories',values.map(v=>field('String',v)));
+const minutes=value=>field('ReminderMinutesBeforeStart',value);
+for(const extra of [cats('Другое'),minutes('30')]){
+  test(`RecurringMaster: повтор ${extra.localName} не подтверждает запись`,async()=>{
+    const h=boot([...master,extra]),input={...BASE,recurrence:DAILY};
+    const result=await h.ctl.confirm((await h.preview(input)).token);
+    a.equal(result.accepted,true);
+    a.equal(result.verified,false);
+    a.equal(h.writes.length,1);
+    a.throws(()=>W.personalCheck(h.parser,'GetItem'),{code:'InvalidResponse'});
+  });
+}
+
+const checkMaster=(...extra)=>{
+  const fields=master.filter(n=>!['Categories','ReminderMinutesBeforeStart'].includes(n.localName));
+  return W.personalCheck(boot([...fields,...extra]).parser,'GetItem');
+};
+test('RecurringMaster: повреждённые категории и минуты отклоняются без обрезки и приведения',()=>{
+  const nil=n=>({...n,getAttributeNS:(ns,key)=>ns==='http://www.w3.org/2001/XMLSchema-instance'&&key==='nil'?'true':null});
+  const reject=(...fields)=>a.throws(()=>checkMaster(...fields),{code:'InvalidResponse'});
+  for(const n of [cats('Работа'),minutes('15')]){
+    reject(nil(n));
+    reject({...n,namespaceURI:m});
+    reject(n,{...n,namespaceURI:m});
+  }
+  for(const n of [nil(field('String','Работа')),el(m,'String',[],{},'Работа'),field('Value','Работа'),
+    el(t,'String',[field('Value','Работа')],{},'Работа')])reject(el(t,'Categories',[n]));
+  for(const box of [cats('я'.repeat(256)),cats(...Array.from({length:21},(_,i)=>String(i))),
+    cats(' '),cats('А',' А '),cats('\x01'),field('Categories','Работа')])reject(box);
+  reject(el(t,'ReminderMinutesBeforeStart',[field('Value','15')],{},'15'));
+  for(const value of ['',' 0','-1','+1','1.5','2e1','0x10','9007199254740992'])reject(minutes(value));
+});
+test('RecurringMaster: порядок категорий не важен, ноль и пустой список не равны пропуску',()=>{
+  const {ctl}=boot();
+  const draft=categories=>W.personalDraft({...BASE,recurrence:DAILY,reminder:0,categories});
+  const read=checkMaster(cats('Работа','Дом'),minutes('0'));
+  a.equal(read.reminderMinutes,0);
+  a.deepEqual(Array.from(read.categories),['Работа','Дом']);
+  a.equal(ctl.matchesPersonal(read,draft(['Дом','Работа'])),true);
+  const empty=checkMaster(cats(),minutes('0')),absent=checkMaster();
+  a.deepEqual(Array.from(empty.categories),[]);
+  a.equal(absent.categories,undefined);
+  a.equal(absent.reminderMinutes,undefined);
+  a.equal(ctl.matchesPersonal(empty,draft([])),true);
+  a.equal(ctl.matchesPersonal(checkMaster(minutes('0')),draft([])),false);
+  a.equal(ctl.matchesPersonal(checkMaster(cats()),draft([])),false);
+});
+
 for(const [recurrence,summary] of [
   [DAILY,'Повтор: каждые 2 дня; без окончания'],
   [WEEKLY,'Повтор: еженедельно, дни: вторник, пятница; 3 раза'],

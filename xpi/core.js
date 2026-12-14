@@ -34,7 +34,27 @@ var Ews = (() => {
   }
   function messages(parser,op,text){if(/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text))fail('InvalidResponse');const root=parser.parseFromString(text,'application/xml').documentElement;if(root?.localName!=='Envelope'||root.namespaceURI!==soap)fail('InvalidResponse');const body=one(root,soap,'Body');if(kids(body,soap,'Fault').length)fail('SoapFault');const rs=kids(one(one(body,m,op+'Response'),m,'ResponseMessages'),m,op+'ResponseMessage');if(!rs.length)fail('InvalidResponse');for(const r of rs){const code=one(r,m,'ResponseCode').textContent.trim();if(code!=='NoError'||r.getAttribute('ResponseClass')!=='Success'){let delay=0;for(const v of r.getElementsByTagNameNS(t,'Value'))if(v.getAttribute('Name')==='BackOffMilliseconds')delay=Number(v.textContent)||0;throw new Fault(/^Error[A-Za-z0-9]{1,72}$/.test(code)?code:'EwsError',Math.max(0,delay));}}return rs;}
   function key(node){const id=one(node,t,'ItemId'),v=id.getAttribute('Id');if(!v||v.length>4096)fail('InvalidId');return {id:v,ck:id.getAttribute('ChangeKey')||''};}
-  function instant(v){if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(v)||!Number.isFinite(Date.parse(v)))fail('InvalidDate');return Date.parse(v);}
+  function boundaryText(node,tag){
+    const fields=Array.from(node.children).filter(el=>el.localName===tag),field=fields[0];
+    if(!field)return ''; // Отсутствующую дату отклоняет instant с InvalidDate.
+    if(fields.length!==1||field.namespaceURI!==t||field.children.length)fail('InvalidResponse');
+    const nil=field.getAttributeNS?.(xsi,'nil');
+    if(nil!=null&&xmlBool(nil))fail('InvalidResponse');
+    return field.textContent;
+  }
+  function instant(v){
+    const parts=/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/.exec(v);
+    if(!parts)fail('InvalidDate');
+    // Date.parse может перенести невозможную местную дату на следующий день.
+    const [year,month,day,hour,minute,second,offsetHour,offsetMinute]=parts.slice(1).map(n=>Number(n??0));
+    const leap=year%4===0&&(year%100!==0||year%400===0);
+    const days=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
+    if(!year||month<1||month>12||day<1||day>days[month-1]||hour>23||minute>59||second>59||
+       offsetMinute>59||offsetHour*60+offsetMinute>14*60)fail('InvalidDate');
+    const ms=Date.parse(v);
+    if(!Number.isFinite(ms))fail('InvalidDate');
+    return ms;
+  }
   function civil(v,zone,fallback){
     const ms=instant(v),tz=EwsZones[zone]||zone||fallback||'UTC';let a;
     try{a=new Intl.DateTimeFormat('en-US',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(ms));}
@@ -50,7 +70,7 @@ var Ews = (() => {
   }
   function mailbox(el){const b=kids(el,t,'Mailbox')[0],routing=txt(b,'RoutingType',12),address=mail(txt(b,'EmailAddress',255));return address&&(!routing||routing.toUpperCase()==='SMTP')?{address,name:txt(b,'Name',256)}:null;}
   function guests(node){const result=[],seen=new Set();for(const [field,role] of [['RequiredAttendees','REQ-PARTICIPANT'],['OptionalAttendees','OPT-PARTICIPANT'],['Resources','NON-PARTICIPANT']])for(const x of kids(kids(node,t,field)[0],t,'Attendee')){const b=mailbox(x);if(b&&!seen.has(b.address)){if(result.length>=500)fail('TooLarge');seen.add(b.address);result.push({...b,role,resource:field==='Resources',part:({Accept:'ACCEPTED',Decline:'DECLINED',Tentative:'TENTATIVE',Organizer:'ACCEPTED'})[txt(x,'ResponseType',30)]||'NEEDS-ACTION'});}}return result;}
-  function item(node,k,localZone,missingFlag){let a=txt(node,'Start'),b=txt(node,'End');const dateOnly=flag(node,'IsAllDayEvent',missingFlag);if(instant(b)<instant(a))fail('InvalidDate');
+  function item(node,k,localZone,missingFlag){let a=boundaryText(node,'Start'),b=boundaryText(node,'End');const dateOnly=flag(node,'IsAllDayEvent',missingFlag);if(instant(b)<instant(a))fail('InvalidDate');
     const itemType=txt(node,'CalendarItemType');if(itemType==='RecurringMaster')fail('InvalidCalendarView');
     const zone=(name)=>kids(node,t,name)[0]?.getAttribute('Id')||'',startTz=zone('StartTimeZone').slice(0,256);
     const cancelled=flag(node,'IsCancelled',missingFlag),attendees=guests(node);
@@ -98,6 +118,7 @@ var Ews = (() => {
             !/^[\t\n\r ]*(true|1)[\t\n\r ]*$/.test(types[0].getAttributeNS?.(xsi,'nil')??'')&&
             ['Single','Occurrence','Exception'].includes(row.itemType))nonMasters.add(row.id);
         }
+        const txt=boundaryText;
         if(instant(txt(node,'Start'))<end&&instant(txt(node,'End'))>start)rows.set(row.id,row);
         else rows.delete(row.id);
         if(bootstrapCalls&&rows.size>MAX)fail('ViewLimit');
@@ -208,6 +229,7 @@ var Ews = (() => {
         }
         const node=one(change,t,'CalendarItem'),parent=kids(node,t,'ParentFolderId');
         if(parent.length&&(parent.length!==1||parent[0].getAttribute('Id')!==folder))return false;
+        const txt=boundaryText;
         const {id,ck}=key(node),a=instant(txt(node,'Start')),b=instant(txt(node,'End'));
         if(b<a)return false;
         const inside=a<end&&b>start;

@@ -24,7 +24,7 @@ function element(){return {value:'',textContent:'',hidden:true,dataset:{},childr
  removeAttribute(name){this.attrs?.delete(String(name));}};}
 
 async function harness(reply,{removed=false}={}){
- const calls=[],nodes=Object.fromEntries(['owner','status','writeWarning','orgPanel','orgEvent','orgAbout','orgDetail',
+ const calls=[],nodes=Object.fromEntries(['owner','status','writeWarning','orgPanel','orgEvent','orgPending','orgAbout','orgDetail',
   'orgMasterEdit','orgMasterSubject','orgMasterLocation','orgMasterAudience','orgMasterPreviewBtn',
   'orgMasterMessage',button,message,'orgLoad'].map(id=>[id,element()]));
  const $=id=>nodes[id]??null;
@@ -58,7 +58,7 @@ async function harness(reply,{removed=false}={}){
   calls.push([name,...structuredClone(args)]);return fn(...args);
  }]));
  const ctx=vm.createContext({$,api,document:{createElement:element},work:fn=>fn(),
-  RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+  localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
  vm.runInContext(source,ctx,{filename:'organizer-ui.js'});
  ctx.OrganizerUI.bind();await ctx.OrganizerUI.list();select.value=row;
  await $('orgLoad').onclick();assert.match($('orgAbout').textContent,/Тема: Старая тема/u);

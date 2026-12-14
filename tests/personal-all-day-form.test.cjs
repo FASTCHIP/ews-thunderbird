@@ -160,8 +160,40 @@ test('Обычное событие сохраняет местное время
   await h.submit();
   const [start,end]=timed.map(value=>new Date(value));
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'локальный пояс';
-  assert.equal(dateLine(h),`${start.toLocaleString()} — ${end.toLocaleString()} (${zone})`);
+  const offsets=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'});
+  function localTime(date){
+    const offset=offsets.formatToParts(date).find(part=>part.type==='timeZoneName').value;
+    return `${date.toLocaleString()} ${offset==='GMT'?'UTC+00:00':offset.replace(/^GMT/,'UTC')}`;
+  }
+  assert.equal(dateLine(h),`${localTime(start)} — ${localTime(end)} (часовой пояс компьютера: ${zone})`);
   assert.deepEqual(h.calls,[['inspect'],previewCall(start.toISOString(),end.toISOString(),false)]);
+});
+
+test('Личное событие при переходе на летнее время: разные смещения и отказ без подтверждения',async()=>{
+  const resolvedZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const previous=process.env.TZ,originalZone=resolvedZone();
+  try{
+    process.env.TZ='America/New_York';
+    assert.equal(resolvedZone(),'America/New_York');
+    const h=await harness();
+    h.dates('2026-03-08T01:30','2026-03-08T03:30');
+    await h.submit();
+    assert.equal(h.$('review').hidden,false);
+    const start='2026-03-08T06:30:00.000Z',end='2026-03-08T07:30:00.000Z';
+    const expectedCalls=[['inspect'],previewCall(start,end,false)];
+    assert.deepEqual(h.calls,expectedCalls);
+    const line=dateLine(h);
+    h.$('cancel').onclick();
+    assert.equal(h.$('review').hidden,true);
+    assert.equal(h.$('status').textContent,'Ничего не отправлено.');
+    await h.send();
+    assert.deepEqual(h.calls,expectedCalls);
+    assert.equal(line,`${new Date(start).toLocaleString()} UTC-05:00 — ${new Date(end).toLocaleString()} UTC-04:00 (часовой пояс компьютера: America/New_York)`);
+  }finally{
+    process.env.TZ=previous??originalZone;
+    if(previous===undefined)delete process.env.TZ;
+    assert.equal(resolvedZone(),originalZone);
+  }
 });
 
 const rangeError='Дата окончания должна быть позже даты начала. Событие на весь день занимает целые дни.';
@@ -221,9 +253,9 @@ test('После подтверждения повторное открытие 
 });
 
 test('Негативный контроль: прежняя сводка со временем и поясом ломает проверку дат',async()=>{
-  const branch='v.allDay?personalAllDaySummary(v):dates(v.start,v.end)';
+  const branch='v.allDay?personalAllDaySummary(v):timedInvitationRange(v.start,v.end)';
   assert.equal(source.split(branch).length,2,'Мутация должна затронуть только сводку личного события');
-  const h=await harness(source.replace(branch,'dates(v.start,v.end)'));
+  const h=await harness(source.replace(branch,'timedInvitationRange(v.start,v.end)'));
   h.dates(...timed);
   h.allDay(true);
   await h.submit();

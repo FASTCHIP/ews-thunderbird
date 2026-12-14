@@ -28,16 +28,54 @@ async function render(pending, recover) {
       tell('');
       try { await fn(); } catch (e) { tell(e.message || 'Ошибка EWS'); }
     },
-    api: {
+    api: new Proxy({
       async orgList() { return {items: [], pending}; },
       async occPending() { return []; },
       async orgRecover(...args) { calls.push(args); return recover(); },
-    },
+    }, {
+      get(api, name) {
+        if (Object.hasOwn(api, name)) return api[name];
+        return (...args) => { calls.push([name, ...args]); assert.fail(`Неожиданный вызов API: ${name}`); };
+      },
+    }),
     RosterUI: {clear() {}}, PlannerUI: {setEdit() {}},
   });
   vm.runInContext(source, ctx, {filename: 'organizer-ui.js'});
   await ctx.OrganizerUI.list();
   return {rows: nodes.orgPending.children, status: nodes.status, calls};
+}
+
+const roster = {id: 'synthetic-master+/=', kind: 'masterRosterChange', title: 'Планёрка', start: '2026-12-14T10:00:00Z'};
+const rosterWarning = `Изменение состава участников всей серии не подтверждено: Exchange мог применить его. Повторно не отправляется; проверьте серию в календаре и «Отправленных». Серия «Планёрка» (${new Date(roster.start).toLocaleString()}). `;
+
+test('состав серии: точная строка и отсоединённая кнопка', async () => {
+  const {rows: [row], calls} = await render([roster], () => ({verified: true}));
+  assert.equal(row.textContent, rosterWarning);
+  const [button] = row.children;
+  row.replaceChildren();
+  await button.onclick();
+  assert.deepEqual(calls, []);
+});
+
+for (const [recover, text] of [
+  [() => ({verified: true}), 'Изменение состава участников всей серии подтверждено чтением Exchange. Повторной отправки не было.'],
+  [() => ({applied: false, retry: true}), 'Изменение состава участников всей серии не применилось. Можно проверить заново без повторной отправки.'],
+  [() => ({verified: false}), 'Результат изменения состава участников всей серии не подтверждён. Проверьте серию в календаре и «Отправленных».'],
+  [() => ({verified: false, missingChangeKey: true}), 'Exchange не вернул ChangeKey серии — результат не подтверждён. Повторной отправки не было.'],
+  [() => { throw new Error('Проверка состава недоступна.'); }, 'Проверка состава недоступна.'],
+]) {
+  test(`состав серии: ${text}`, async () => {
+    const {rows: [row], status, calls} = await render([roster], recover);
+    assert.equal(row.children.length, 1);
+    const [button] = row.children;
+    assert.equal(button.type, 'button');
+    assert.equal(button.textContent, buttonText);
+    assert.equal(button.dataset.item, roster.id);
+    await Promise.all([button.onclick(), button.onclick()]);
+    assert.deepEqual(calls, [[key, roster.id]]);
+    assert.equal(status.textContent, text);
+    assert.equal(row.textContent, rosterWarning);
+  });
 }
 
 for (const [result, text] of [

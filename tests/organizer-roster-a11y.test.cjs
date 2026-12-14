@@ -5,6 +5,9 @@ const {readFileSync}=require('node:fs');
 const vm=require('node:vm');
 
 const source=readFileSync('xpi/organizer-ui.js','utf8');
+const note=readFileSync('xpi/meetings.js','utf8').match(/^function externalNote\(v\)\{[\s\S]{1,1500}?^\}(?=\nconst occurrenceUncertainText=)/m);
+assert.ok(note,'Не найдена функция externalNote');
+const unknown='Внешние адреса: статус неизвестен (список доменов организации не задан).';
 const key='box',id='master',token='roster-preview';
 const before='old@example.invalid',after='new@example.invalid';
 const roles=['Обязательные участники','Необязательные участники','Ресурсы'];
@@ -59,6 +62,7 @@ async function harness(script=source){
   reloadStarted.resolve();return reloadReply.promise;
  },orgMasterRosterPreview:()=>previewReply.promise,orgMasterConfirm:()=>confirmReply.promise};
  const ctx=vm.createContext({$,api,document,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ vm.runInContext('let knownDomains=null;\n'+note[0],ctx,{filename:'xpi/meetings.js'});
  vm.runInContext(script,ctx,{filename:'xpi/organizer-ui.js'});
  ctx.OrganizerUI.bind();await $('orgLoad').click();
  const panel=$('orgMasterRoster'),nodes=()=>walk(panel);
@@ -132,12 +136,41 @@ test('Поля ролей, переключатель уведомлений и 
 test('Списки предпросмотра имеют имена своих заголовков',async()=>{
  const h=await harness();await finishPreview(h);
  lists.forEach((_,index)=>checkListName(h,index));
+ const audience=h.$('orgMasterRosterAudience');
+ assert.equal(h.panel.textContent.split(unknown).length,2,'Одна строка о внешних адресах');
+ const line=audience.children.at(-1);
+ assert.equal(line.tag,'p');assert.equal(line.textContent,unknown);
+ assert.ok(h.nodes().includes(line)&&!h.nodes().some(n=>n.hidden&&walk(n).includes(line)));
 });
 
 test('После предпросмотра фокус на статусе в панели состава',async()=>{
  const h=await harness();await finishPreview(h);
  assert.match(h.message().textContent,/Предпросмотр готов/u);
  checkFocus(h);
+});
+
+test('Назад отзывает сводку состава и возвращает фокус без сброса полей',async()=>{
+ const h=await harness(),back=h.$('orgMasterRosterBackBtn'),result=h.$('orgMasterRosterResult');
+ const notify=h.$('orgMasterRosterNotifyAll');notify.checked=true;
+ assert.ok(back&&h.nodes().includes(back));
+ assert.equal(back.tag,'button');assert.equal(back.type,'button');
+ assert.equal(nameOf(h,back),'Назад, не изменять состав');
+ assert.ok(h.nodes().indexOf(back)<h.nodes().indexOf(h.confirm()));
+ const checkReady=ready=>{
+  checkStatus(h);
+  assert.equal(back.hidden,!ready);assert.equal(back.disabled,!ready);
+  assert.equal(back.getAttribute('aria-disabled'),ready?null:'true');
+  assert.equal(result.hidden,!ready);
+  assert.equal(h.message().getAttribute('aria-describedby'),ready?result.id:null);
+ };
+ checkReady(false);
+ const pending=h.preview().click();checkReady(false);
+ h.previewReply.resolve(view);await pending;checkReady(true);checkFocus(h);
+ back.click();checkReady(false);
+ assert.equal(result.textContent,'');assert.equal(h.message().textContent,'');
+ assert.ok(h.document.activeElement===h.preview());
+ assert.equal(h.editors[0].value,after);assert.equal(notify.checked,true);
+ assert.equal(h.confirm().hidden,true);checkButtons(h,{preview:false,confirm:true});
 });
 
 test('На время предпросмотра, подтверждения и перечитывания кнопки заблокированы',async()=>{

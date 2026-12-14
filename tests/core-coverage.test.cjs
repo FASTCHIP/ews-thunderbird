@@ -138,24 +138,30 @@ async function assertGap(source){
 
   // complete в снимке относится к его текущему подокну. Для всего периода
   // вычисляем полноту из реально накопленных интервалов и проверяем рендерер.
-  const render=snapshot=>{
+  const render=(snapshot,expected)=>{
     const coverage={...snapshot.coverage,from:left.from,to:right.to,
       complete:ews.coveredRange(snapshot.coverage,left.from,right.to)};
-    return detail({coverage,count:snapshot.rows.length},null,'Проверка',false);
+    a.equal(coverage.complete,expected,'coveredRange: полнота всего окна до рендера');
+    const status='Синхронизировано';
+    return detail({coverage,count:snapshot.rows.length,status,last:Date.now()-60000},null,status,false);
   };
   const limited=server({find:findAt(gap),meta:()=>({last:'false'})});
   await a.rejects(read(limited,gap,second.coverage),{code:'ViewLimit'});
   a.deepEqual(limited.reqs,['GetFolder','FindItem']);
   a.deepEqual(structuredClone(second.coverage.covered),[left,right]);
-  a.match(render(second),/Период не загружен полностью/);
-  a.doesNotMatch(render(second),/Нет событий/);
+  const before=render(second,false);
+  a.match(before,/Период не загружен полностью/);
+  a.doesNotMatch(before,/Нет событий|загружено полностью/);
   a.equal(ews.coveredRange(second.coverage,gap.from,gap.to),false);
 
   const filled=server({find:findAt(gap)});
   const third=await read(filled,gap,second.coverage);
   a.deepEqual(filled.reqs,['GetFolder','FindItem']);
   a.deepEqual(structuredClone(third.coverage.covered),[{from:left.from,to:right.to}]);
-  a.match(render(third),/Нет событий/);
+  a.equal(ews.coveredRange(third.coverage,gap.from,gap.to),true);
+  const after=render(third,true);
+  a.match(after,/загружено полностью/);
+  a.match(after,/Нет событий/);
 }
 
 test('пробел между прочитанными интервалами исключает «Нет событий» до дочитывания',()=>assertGap(SRC));
@@ -171,15 +177,13 @@ test('негативный контроль: склейка через проб�
   });
 });
 
-test('негативный контроль: проверка только внешних границ ошибочно показывает «Нет событий»',async()=>{
+test('негативный контроль: по внешним границам coveredRange ошибочно подтверждает полноту до рендера',async()=>{
   const check='return coverage.covered.some(c=>c&&Number.isFinite(c.from)&&Number.isFinite(c.to)&&c.from<=a&&b<=c.to);';
   a.equal(SRC.split(check).length,2);
   const mutant=SRC.replace(check,
     'return coverage.covered.some(c=>c.from<=a)&&coverage.covered.some(c=>b<=c.to);');
-  await a.rejects(assertGap(mutant),error=>{
-    a.equal(error.code,'ERR_ASSERTION');
-    a.equal(error.operator,'match');
-    a.match(error.actual,/Нет событий/);
-    return true;
+  await a.rejects(assertGap(mutant),{
+    code:'ERR_ASSERTION',operator:'strictEqual',actual:true,expected:false,
+    message:/^coveredRange: полнота всего окна до рендера/,
   });
 });

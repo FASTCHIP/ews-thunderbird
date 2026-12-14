@@ -1,7 +1,22 @@
 /* Organizer-only actions share the same writable-intent journal and transient locks as scheduling. */
 var OrganizerController=class extends MeetingController {
-  ownCandidates(key,b=this.h.binding(key)){return !b?[]:b.rows.filter(r=>!r.cancelled&&r.organizer?.address===b.email&&r.guests?.length).map(r=>({id:r.id,title:r.title,start:r.a,type:r.itemType||'',startTz:r.startTz||''})).sort((a,b)=>a.start.localeCompare(b.start));}
-  async orgList(key){const b=this.h.binding(key);if(!b)return {items:[],pending:[]};const pending=await this.journal(b,entries=>({value:Object.values(entries).filter(e=>e.state==='pending'&&['change','cancel','masterChange','masterRosterChange'].includes(e.orgOp)).map(e=>({id:e.item,kind:e.orgOp,at:e.at,ack:!!e.ack,title:e.title||'',start:e.start||''}))}));return {items:this.ownCandidates(key),pending};}
+  ownCandidates(key,b=this.h.binding(key)){if(!b)return [];
+    const rows=b.rows.filter(r=>!r.cancelled&&r.organizer?.address===b.email&&r.guests?.length);
+    return this.orderedRows(rows).map(r=>({id:r.id,title:r.title,start:r.a,type:r.itemType||'',startTz:r.startTz||'',dateOnly:r.dateOnly===true}));}
+  async orgList(key){
+    const b=this.h.binding(key);
+    if(!b)return {items:[],pending:[]};
+    const {email,hash,gen}=b;
+    const check=()=>{
+      if(this.h.binding(key)!==b||b.dead||b.clearing||b.email!==email||b.hash!==hash||b.gen!==gen)this.fail('IdentityChanged');
+    };
+    const pending=await this.journal(b,entries=>({value:Object.values(entries)
+      .filter(e=>e.state==='pending'&&['change','cancel','masterChange','masterRosterChange'].includes(e.orgOp))
+      .map(e=>({id:e.item,kind:e.orgOp,at:e.at,ack:!!e.ack,title:e.title||'',start:e.start||''}))}),check);
+    // A binding can be replaced while the queued journal read is pending.
+    check();
+    return {items:this.ownCandidates(key,b),pending};
+  }
   guardKey(b,id){return this.h.hash(JSON.stringify(['org-lock-v1',b.key,id]));}
   roster(d){return d.att.map(a=>a.role+' '+a.email).sort();}
   anchor(b,d){return this.h.hash(JSON.stringify([b.key,d.folder,d.id,d.uid,d.org]));}
@@ -10,11 +25,11 @@ var OrganizerController=class extends MeetingController {
   hasChangeKey(ck){return typeof ck==='string'&&ck.length>0;}
   // Ответ без ChangeKey допустим только на чтение: версия не синтезируется, ck остаётся пустой
   // строкой, и потребители считают такой элемент неподтверждённым (permissions/orgProof/orgRecover).
-  async orgDetail(ctx,id){const xml=await ctx.read('GetItem',OrganizerWire.detailXml(id));
-    return OrganizerWire.detail(ctx.parser,xml,id,{ckOptional:true});}
+  async orgDetail(ctx,id,includeDays=false){const xml=await ctx.read('GetItem',OrganizerWire.detailXml(id,includeDays));
+    return OrganizerWire.detail(ctx.parser,xml,id,{ckOptional:true,includeDays});}
   // OrganizerWire always returns a boolean Modify right (false if absent).
   permissions(d){const ready=this.hasChangeKey(d.ck)&&d.complete&&d.att.length>0&&d.att.length<=100;return {change:ready&&d.modify&&d.subject.length<=255&&d.location.length<=255,cancel:ready&&d.modify!==false&&d.remove&&d.cancelAction};}
-  async ownMeeting(ctx,id,onSeries,allowMaster=false,allowAllDayRead=false){const b=ctx.b,selected=this.ownCandidates(b.key,b).some(x=>x.id===id);if(!selected&&!allowMaster)this.fail('NotOrganizer');const folder=await this.owned(ctx),d=await this.orgDetail(ctx,id);if(d.folder!==folder)this.fail('WrongFolder');if(d.org!==b.email||d.mine!=='Organizer'||(!selected&&d.type!=='RecurringMaster'))this.fail('NotOrganizer');
+  async ownMeeting(ctx,id,onSeries,allowMaster=false,allowAllDayRead=false){const b=ctx.b,selected=this.ownCandidates(b.key,b).some(x=>x.id===id);if(!selected&&!allowMaster)this.fail('NotOrganizer');const folder=await this.owned(ctx),d=await this.orgDetail(ctx,id,allowAllDayRead===true);if(d.folder!==folder)this.fail('WrongFolder');if(d.org!==b.email||d.mine!=='Organizer'||(!selected&&d.type!=='RecurringMaster'))this.fail('NotOrganizer');
     if(d.type!=='Single'||d.recurring!==false){
       // Обработчик серии получает только проверенный элемент своего календаря.
       if(onSeries&&d.id===id&&d.uid&&['RecurringMaster','Occurrence','Exception'].includes(d.type))return onSeries(d,folder);
@@ -116,7 +131,7 @@ var OrganizerController=class extends MeetingController {
     if(d.kind==='seriesReadOnly')return d;
     const pending=!!(await this.get(ctx.b,this.guardKey(ctx.b,id))),allowed=this.permissions(d),allDay=d.allDay===true;
     return {id,owner:ctx.b.email,...OrganizerWire.values(d),stamp:this.versionStamp(ctx.b,d),att:d.att,complete:d.complete,pending,
-      allDay,canChange:!allDay&&allowed.change&&!pending,canCancel:!allDay&&allowed.cancel&&!pending,...(allDay?{reason:'OrganizerAllDay'}:{})};}
+      allDay,canChange:!allDay&&allowed.change&&!pending,canCancel:!allDay&&allowed.cancel&&!pending,...(allDay?{reason:'OrganizerAllDay',allDayDates:d.allDayDates??null}:{})};}
   // d — снимок из orgDetail, не поля формы. Предложения не обращаются к EWS и не выдают токены.
   checkMasterProposal(ctx,d){
     if(d.type!=='RecurringMaster')this.fail('NotSeries');

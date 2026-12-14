@@ -18,7 +18,7 @@ async function harness(){
  let active=null,resolve,reject;
  const response=new Promise((yes,no)=>{resolve=yes;reject=no;});
  const node=tag=>({tag,children:[],parent:null,value:'',textContent:'',disabled:false,hidden:false,dataset:{},
-  get isConnected(){return this===$('controls')||!!this.parent?.isConnected;},
+  get isConnected(){return this===body||!!this.parent?.isConnected;},
   contains(item){return this===item||this.children.some(child=>child.contains(item));},
   closest(selector){return selector.split(',').includes(this.tag)?this:this.parent?.closest(selector);},
   setAttribute(){},removeAttribute(){},
@@ -29,6 +29,10 @@ async function harness(){
   focus(){attempts.push(this);if(this.isConnected&&!this.disabled)active=this;}
  });
  const $=id=>{if(!els.has(id))els.set(id,node('div'));return els.get(id);};
+ const body=node('body');
+ body.append($('controls'),$('review'));
+ for(const id of ['send','cancel'])els.set(id,node('button'));
+ $('review').append($('reviewHeading'),$('reviewText'),$('send'),$('cancel'));
  $('controls').append($('replyPanel'));
  $('replyPanel').append($('details'),$('verbs'),$('replyAttachments'),$('replyCommentRow'));
  let announcement='';
@@ -38,15 +42,15 @@ async function harness(){
  const descendants=n=>n.children.flatMap(x=>[x,...descendants(x)]);
  const api={inspect:async()=>({calendars:[{key:'A',mail:'me@example.test'}]}),meetList:async()=>[],
   meetAttachment(...args){calls.push(args);return response;}};
- const ctx=vm.createContext({document:{get activeElement(){return active;},getElementById:$,createElement:node,
-  querySelectorAll:s=>s==='button'?descendants($('controls')).filter(n=>n.tag==='button'):[]},
+ const ctx=vm.createContext({document:{body,get activeElement(){return active;},getElementById:$,createElement:node,
+  querySelectorAll:s=>s==='button'?descendants(body).filter(n=>n.tag==='button'):[]},
   location:{hash:''},browser:{ewsReader:api},RosterUI:{bind(){}},PlannerUI:{bind(){},clearResults(){}},
   OrganizerUI:{bind(){},reset(){},isAction:()=>false},atob,Blob,
   URL:{createObjectURL:()=>'blob:fixture',revokeObjectURL(){}}});
  vm.runInContext(code,ctx);
  await new Promise(setImmediate);
  await $('tabReply').onclick();
- ctx.showInfo(info,{...calendar});
+ ctx.showInfo(info,{...calendar},'A');
  const [box]=$('replyAttachments').children,[button]=box.children,[rsvp]=$('verbs').children;
  return {$,ctx,box,button,rsvp,attempts,announcements,active:()=>active,moveFocus:target=>{active=target;},
   links:()=>box.children.filter(n=>n.tag==='a'),pending:()=>vm.runInContext('pendingAttachmentFocus',ctx),
@@ -74,6 +78,83 @@ test('после перехода к RSVP разблокировка сбрас�
  assert.equal(h.active(),h.rsvp);
  assert.deepEqual(h.attempts,[h.button]);
  assert.equal(h.pending(),null);
+});
+
+test('при отказе загрузки во время RSVP фокус получает только заголовок, а затем исходная кнопка по «Назад»',async()=>{
+ const h=await harness(),{$,ctx,rsvp,button,attempts}=h;
+ const {body}=ctx.document,heading=$('reviewHeading'),send=$('send');
+ const replies=[],confirms=[],focusState=[];
+ let resolvePreview,disabled=rsvp.disabled;
+ const preview=new Promise(resolve=>{resolvePreview=resolve;});
+ ctx.browser.ewsReader.meetReply=(key,source,action)=>{replies.push([key,source,action]);return preview;};
+ ctx.browser.ewsReader.meetConfirm=token=>{confirms.push(token);};
+ // Как в браузере, отключение активной кнопки переводит фокус на body.
+ Object.defineProperty(rsvp,'disabled',{get:()=>disabled,set(value){
+  disabled=value;
+  if(value&&h.active()===rsvp)h.moveFocus(body);
+ }});
+ const focus=heading.focus;
+ heading.focus=()=>{focusState.push([send.disabled,$('review').hidden]);focus.call(heading);};
+ button.focus();
+ const download=h.start();
+ rsvp.focus();
+ assert.equal(h.active(),rsvp);
+ const review=rsvp.onclick();
+ assert.deepEqual(replies,[['A',calendar,'accept']]);
+ assert.equal(rsvp.disabled,true);
+ assert.equal(send.disabled,true);
+ assert.equal(h.active(),body);
+ h.reject();
+ await download;
+ assert.equal($('status').textContent,failure);
+ assert.equal(button.disabled,true);
+ assert.equal(h.pending(),null);
+ assert.equal(h.active(),body);
+ assert.deepEqual(attempts,[button,rsvp]);
+
+ resolvePreview({...info,kind:'reply',action:'accept',token:'reply-1'});
+ await review;
+ assert.equal($('review').hidden,false);
+ assert.equal($('controls').hidden,true);
+ assert.equal(send.disabled,false);
+ assert.equal(h.pending(),null);
+ assert.deepEqual(confirms,[]);
+ assert.deepEqual(focusState,[[false,false]]);
+ assert.deepEqual(attempts,[button,rsvp,heading]);
+ assert.equal(h.active(),heading);
+ ctx.lock(false);
+ assert.deepEqual(attempts,[button,rsvp,heading]);
+ assert.equal(h.active(),heading);
+ await $('cancel').onclick();
+ assert.equal($('controls').hidden,false);
+ assert.equal($('review').hidden,true);
+ assert.equal(rsvp.disabled,false);
+ assert.equal(h.active(),rsvp);
+ assert.deepEqual(attempts,[button,rsvp,heading,rsvp]);
+ assert.deepEqual(confirms,[]);
+});
+
+test('показ ответа снимает уже отложенный фокус вложения до разблокировки',async()=>{
+ const h=await harness(),{$,ctx,button,rsvp}=h;
+ let release,confirms=0;
+ ctx.browser.ewsReader.meetReply=()=>new Promise(resolve=>{release=resolve;});
+ ctx.browser.ewsReader.meetConfirm=()=>{confirms++;};
+ const download=h.start();
+ h.moveFocus(rsvp);
+ const review=rsvp.onclick();
+ h.moveFocus(h.box);
+ h.reject();await download;
+ assert.equal(h.pending()?.button,button);
+ let atUnlock;
+ const unlock=ctx.lock;
+ ctx.lock=on=>{if(!on)atUnlock=h.pending();unlock(on);};
+ release({...info,kind:'reply',action:'accept',token:'reply-2'});
+ await review;
+ assert.equal(atUnlock,null);
+ assert.equal($('review').hidden,false);
+ assert.deepEqual(h.attempts,[]);
+ await $('cancel').onclick();
+ assert.deepEqual(h.attempts,[rsvp]);assert.equal(confirms,0);
 });
 
 test('если пользователь остался на кнопке, разблокировка возвращает фокус ровно один раз',async()=>{

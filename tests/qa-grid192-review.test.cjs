@@ -108,8 +108,8 @@ async function page({meetingSource = meetings, organizerSource = organizer} = {}
   FileReader:class { readAsDataURL() { this.result = 'data:text/plain;base64,YQ=='; this.onload(); } }});
  run(ctx,'roster-ui.js'); run(ctx,'planner-ui.js');
  // Только тестовый шов: reset() меняет и поколение, и active, поэтому изолируем факторы.
- run(ctx,'organizer-ui.js',replaceOnce(organizerSource,' return {bind,reset,list,open,review:reviewOrg,isAction,finish};',
-  ' globalThis.bumpGeneration=()=>{openGeneration++;};\n globalThis.replaceActive=()=>{active={...active};};\n return {bind,reset,list,open,review:reviewOrg,isAction,finish};'));
+ run(ctx,'organizer-ui.js',replaceOnce(organizerSource,' return {bind,reset,list,open,review:reviewOrg,isAction,finish,unsavedEdit};',
+  ' globalThis.bumpGeneration=()=>{openGeneration++;};\n globalThis.replaceActive=()=>{active={...active};};\n return {bind,reset,list,open,review:reviewOrg,isAction,finish,unsavedEdit};'));
  run(ctx,'meetings.js',meetingSource);
  await new Promise(resolve => setImmediate(resolve));
  assert.equal($('owner').value,owner);
@@ -185,7 +185,12 @@ async function cancelPreview(change, organizerSource, atEntry = false) {
  $('orgReason').value = reason;
  let release;
  const answer = new Promise(resolve => { release = resolve; });
- const requests = [], reviewed = [];
+ const requests = [], reviewed = [], headingLocks = [];
+ const heading = $('reviewHeading');
+ if (heading) {
+  const focus = heading.focus.bind(heading);
+  heading.focus = () => { headingLocks.push([h.evalPage('busy'),$('send').disabled]); focus(); };
+ }
  h.api.orgPreview = (...args) => {
   requests.push(plain(args));
   if (atEntry) change(h);
@@ -209,7 +214,7 @@ async function cancelPreview(change, organizerSource, atEntry = false) {
  const state = {reviewed, token:h.evalPage('pending?.token ?? null'), hidden:$('review').hidden,
   controls:$('controls').hidden, summary:h.summaryWrites.slice(summaryMark),
   status:h.statusWrites.slice(statusMark), focus:h.focusMoves.slice(focusMark)};
- return {h,state,before,text};
+ return {h,state,before,text,headingLocks};
 }
 async function checkStale(change, organizerSource, atEntry) {
  const {h,state,before,text} = await cancelPreview(change,organizerSource,atEntry);
@@ -224,14 +229,41 @@ for (const [axis,change] of Object.entries(staleCases)) {
  test(`Предпросмотр: «${axis}» меняется отдельно во время ожидания`, () => checkStale(change));
  test(`Предпросмотр: «${axis}» меняется отдельно уже при входе в API`, () => checkStale(change,organizer,true));
 }
-test('Предпросмотр: актуальная отмена публикует сводку и фокусирует панель ровно один раз', async () => {
- const {h,state} = await cancelPreview();
+test('Предпросмотр: отдельный сброс сводки во время ожидания отзывает отмену', () =>
+ checkStale(h => h.ctx.resetReview()));
+test('Предпросмотр: поздняя отмена не подменяет новую сводку во время ожидания', async () => {
+ let newer, summary, status, active;
+ const {h,state} = await cancelPreview(page => {
+  newer = {kind:'cancel',owner,token:'newer-preview',reason:'Новая причина',old:page.detail,recipients:[guest],resources:[]};
+  page.ctx.review(newer);
+  assert.equal(page.evalPage('pending'),newer);
+  summary = page.$('reviewText').textContent;
+  assert.match(summary,/Причина: Новая причина/);
+  status = page.$('status').textContent;
+  assert.ok(status.includes(summary));
+  active = page.document.activeElement;
+ });
+ assert.deepEqual(state,{reviewed:['newer-preview'],token:'newer-preview',hidden:false,controls:true,
+  summary:[summary],status:[status],focus:[]});
+ assert.equal(h.evalPage('pending'),newer);
+ assert.equal(h.$('reviewText').textContent,summary);
+ assert.equal(h.$('status').textContent,status);
+ assert.equal(h.document.activeElement,active);
+ await h.click('cancel');
+ assert.equal(h.evalPage('pending'),null);
+ assert.equal(h.$('review').hidden,true);
+ await h.$('send').onclick();
+ assert.deepEqual(h.calls,[]);
+});
+test('Предпросмотр: актуальная отмена фокусирует заголовок ровно один раз после разблокировки', async () => {
+ const {h,state,headingLocks} = await cancelPreview();
  const summary = h.$('reviewText').textContent;
  assert.match(summary,/^Отмена встречи для всех участников\n/);
  assert.match(summary,/Причина: Изменились планы/);
  assert.deepEqual(state,{reviewed:[token],token,hidden:false,controls:true,summary:[summary],
-  status:['Ничего не отправлено. Отмена будет отправлена только после отдельного подтверждения.\n'+summary],focus:['review']});
- assert.equal(h.document.activeElement,h.$('review'));
+  status:['Ничего не отправлено. Отмена будет отправлена только после отдельного подтверждения.\n'+summary],focus:['reviewHeading']});
+ assert.deepEqual(headingLocks,[[false,false]]);
+ assert.equal(h.document.activeElement,h.$('reviewHeading'));
  assert.deepEqual(h.calls,[]);
 });
 
@@ -433,8 +465,10 @@ test('Мутация VM: сводка до проверки краснит 6 и�
   await assert.rejects(checkStale(change,mutant,atEntry),e => {
    assert.equal(e.code,'ERR_ASSERTION'); assert.match(e.message,/^Устаревший ответ не публикуется/);
    assert.deepEqual([e.actual.reviewed.length,e.actual.token,e.actual.summary.length,e.actual.status.length],[1,token,1,1]);
-   const expectedFocus = axis === 'active' ? ['review'] : [];
-   assert.deepEqual(e.actual.focus,expectedFocus);
+   assert.deepEqual(e.actual.reviewed,[token]);
+   assert.match(e.actual.summary[0],/Причина: Изменились планы/);
+   assert.deepEqual(e.actual.status,['Ничего не отправлено. Отмена будет отправлена только после отдельного подтверждения.\n'+e.actual.summary[0]]);
+   assert.deepEqual(e.actual.focus,[]);
    return true;
   });
   t.diagnostic(`Отклонено: ${axis}, ${atEntry ? 'вход в API' : 'ожидание'}`);

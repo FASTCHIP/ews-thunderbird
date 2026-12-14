@@ -33,9 +33,9 @@ function dom(){
  return {$,document:{getElementById:$,createElement:()=>el(),querySelectorAll:s=>s==='button'?buttons:[]}};
 }
 
-async function harness({missingUid=false,includeSingle=false}={}){
+async function harness({missingUid=false,includeSingle=false,rows}={}){
  const {$,document}=dom(),calls=[],ews=[],writes=[];
- const b={key:owner,email:owner,rows:[{...row}]};
+ const b={key:owner,email:owner,rows:rows??[{...row}]};
  const master={id:seriesId,ck:'ck',itemType:'RecurringMaster',folder:'cal',uid:'series-uid',
   organizer:owner,subject:'Мастер серии',location:'Переговорная',guests:row.guests,resources:[],exceptions:{modified:1,deleted:0},
   isMeeting:true,start:date+'T12:00:00.000Z',end:date+'T13:00:00.000Z',
@@ -83,10 +83,12 @@ async function harness({missingUid=false,includeSingle=false}={}){
  for(const file of ['roster-ui.js','planner-ui.js','organizer-ui.js','meetings.js'])run(ctx,file);
  await new Promise(resolve=>setImmediate(resolve));
  await $('tabOrg').onclick();
- assert.equal($('orgEvent').children[0].value,id);
- assert.equal($('orgEvent').children[0].dataset.start,old.start);
- $('orgEvent').value=$('orgEvent').children[0].value;
- $('orgEvent').onchange();
+ if(!rows){
+  assert.equal($('orgEvent').children[0].value,id);
+  assert.equal($('orgEvent').children[0].dataset.start,old.start);
+  $('orgEvent').value=$('orgEvent').children[0].value;
+  $('orgEvent').onchange();
+ }
  function draft(day=date){
   $('occDate').value=day;
   $('occAudience').value='SendToNone';
@@ -105,6 +107,94 @@ async function assertRefused(h,message){
 }
 
 const listing=[['inspect'],['orgList',owner],['occPending',owner]];
+
+const startTz='America/New_York';
+async function inNewYork(fn){
+ const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+ const previous=process.env.TZ,originalZone=zone();
+ try{
+  process.env.TZ=startTz;
+  assert.equal(zone(),startTz);
+  await fn();
+ }finally{
+  process.env.TZ=previous??originalZone;
+  if(previous===undefined)delete process.env.TZ;
+  assert.equal(zone(),originalZone);
+ }
+}
+
+async function selectOnly(h,value){
+ const select=h.$('orgEvent');
+ select.value=value;
+ await select.onchange();
+ assert.deepEqual(h.calls,listing);
+ assert.deepEqual(h.ews,[]);
+ assert.deepEqual(h.writes,[]);
+ assert.equal(h.$('review').hidden,true);
+ const [option]=select.selectedOptions;
+ assert.equal(option?.value,value);
+ return option;
+}
+
+test('выбор экземпляра на весь день сохраняет календарную дату до открытия карточки',()=>inNewYork(async()=>{
+ const day='2026-11-01',title='День отдела',value='day-occurrence';
+ const h=await harness({rows:[{...row,id:value,title,itemType:'Occurrence',dateOnly:true,a:day,startTz}]});
+ const option=await selectOnly(h,value);
+ const {dateOnly,start,startTz:tz}=option.dataset;
+ assert.deepEqual({label:option.textContent,dateOnly,start,tz,occDate:h.$('occDate').value},
+  {label:`2026-11-01 (весь день) — ${title}`,dateOnly:'true',start:day,tz:startTz,occDate:day});
+}));
+
+test('одноимённые встречи в повторяющийся час различаются смещением до открытия карточки',()=>inNewYork(async()=>{
+ const title='Планёрка',first='2026-11-01T05:30:00Z',second='2026-11-01T06:30:00Z';
+ const local=new Date(first).toLocaleString();
+ assert.equal(new Date(second).toLocaleString(),local);
+ const timed={...row,title,itemType:'Single',dateOnly:false,startTz};
+ const h=await harness({rows:[{...timed,id:'early',a:first},{...timed,id:'late',a:second}]});
+ const early=await selectOnly(h,'early'),late=await selectOnly(h,'late');
+ assert.deepEqual([early,late].map(o=>[o.value,o.dataset.start,o.textContent]),[
+  ['early',first,`${local} UTC-04:00 — ${title}`],
+  ['late',second,`${local} UTC-05:00 — ${title}`]
+ ]);
+}));
+
+for(const [tz,instant,offset,suffix,dayFirst] of [
+ ['America/Los_Angeles','2026-12-20T03:00:00Z',480,'UTC-08:00',false],
+ ['Asia/Kathmandu','2026-12-19T20:00:00Z',-345,'UTC+05:45',true]
+])test(`порядок встреч относительно местной полуночи и выбор экземпляра: ${tz}`,async()=>{
+ const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+ const previous=process.env.TZ,originalZone=zone();
+ try{
+  process.env.TZ=tz;
+  assert.equal(new Date(instant).getTimezoneOffset(),offset);
+  assert.equal(new Date(old.start).getTimezoneOffset(),offset);
+  const day={...row,id:'day-occurrence',title:'День отдела',itemType:'Occurrence',dateOnly:true,a:'2026-12-20',startTz:tz};
+  const timed={...row,id:'timed',title:'Планёрка',itemType:'Single',dateOnly:false,a:instant,startTz:tz};
+  const h=await harness({rows:[{...row},day,timed]});
+  const options=h.$('orgEvent').children.map(o=>[o.value,o.textContent,o.dataset.start]);
+  const label=(start,title)=>`${new Date(start).toLocaleString()} ${suffix} — ${title}`;
+  const allDay=[day.id,'2026-12-20 (весь день) — День отдела',day.a];
+  const meeting=[timed.id,label(instant,timed.title),instant];
+  await selectOnly(h,day.id);
+  assert.equal(h.$('occDate').value,day.a);
+  await selectOnly(h,id);
+  await h.$('orgLoad').onclick();
+  assert.deepEqual(h.calls,[...listing,['orgInspect',owner,id]]);
+  assert.deepEqual(h.ews,[['GetItem',{item:id}],['GetItem',{item:seriesId}]]);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.$('review').hidden,true);
+  assert.equal(h.inspected?.kind,'seriesReadOnly',h.$('status').textContent);
+  assert.equal(h.inspected.id,seriesId);
+  assert.equal(h.$('orgDetail').hidden,false);
+  assert.match(h.$('orgAbout').textContent,/Мастер серии — изменение темы и места/);
+  assert.deepEqual(options,[...(dayFirst?[allDay,meeting]:[meeting,allDay]),[id,label(old.start,row.title),old.start]]);
+ }finally{
+  process.env.TZ=previous??originalZone;
+  if(previous===undefined)delete process.env.TZ;
+  assert.equal(process.env.TZ,previous);
+  assert.equal(zone(),originalZone);
+ }
+});
 
 test('загрузка и выбор строки серии не запускают предпросмотр',async()=>{
  const h=await harness();

@@ -19,12 +19,12 @@ class ExtensionError extends Error{
 }
 
 async function harness(stage,error,cancel){
- const nodes=new Map(),calls=[];
+ const nodes=new Map(),calls=[],journal=[],focus=[];
  const el=()=>({value:'',textContent:'',hidden:false,disabled:false,dataset:{},children:[],
   get selectedOptions(){return this.children.filter(n=>n.value===this.value).slice(0,1);},
   append(...n){this.children.push(...n);},replaceChildren(...n){this.children=n;},addEventListener(){}});
  function $(key){
-  if(!nodes.has(key))nodes.set(key,el());
+  if(!nodes.has(key))nodes.set(key,Object.assign(el(),{focus:()=>focus.push(key)}));
   return nodes.get(key);
  }
  for(const key of ['orgPanel','personalForm','replyPanel','review'])$(key).hidden=true;
@@ -32,7 +32,7 @@ async function harness(stage,error,cancel){
  const methods={
   inspect:()=>({calendars:[{key:owner,mail:owner}]}),
   orgList:()=>({items:[{id,title:'Серия',start:old.start,type:'Exception'}],pending:[]}),
-  occPending:()=>[],refresh:()=>{},
+  occPending:()=>journal,refresh:()=>{},
   [button]:()=>{
    if(stage==='preview')throw error;
    return {kind:cancel?'occCancel':'occurrence',date,audience,token,owner,subject:'Серия',index:1,old,...change};
@@ -57,7 +57,7 @@ async function harness(stage,error,cancel){
   $(field).value=vm.runInContext(`formatLocal(new Date(${JSON.stringify(instant)}))`,ctx);
  const expected=[['inspect'],['orgList',owner],['occPending',owner],['refresh',owner],['orgList',owner],
   [button,owner,id,{scope:'occurrence',date,audience,...(cancel?{}:{change})}]];
- return {$,calls,expected,button};
+ return {$,calls,expected,button,journal,focus};
 }
 
 const cases=[
@@ -67,17 +67,23 @@ const cases=[
  {name:'SlotChanged',code:'SlotChanged',message:slotChanged,text:slotChanged},
  {name:'OrganizerUncertain',code:'OrganizerUncertain',message:organizerUncertain,text:organizerUncertain}
 ];
-for(const stage of ['preview','confirm'])for(const {name,code,message,text,noReload,cancel} of cases){
- test(`${stage}: ${name}`,async()=>{
-  const {$,calls,expected,button}=await harness(stage,new ExtensionError(message,code),cancel);
+for(const stage of ['preview','confirm'])for(const {name,code,message,text,noReload,cancel} of cases)
+for(const populated of noReload?[true,false]:[false]){
+ test(`${stage}: ${name}${noReload&&!populated?' (пустой журнал)':''}`,async()=>{
+  const {$,calls,expected,button,journal,focus}=await harness(stage,new ExtensionError(message,code),cancel);
+  if(populated)journal.push({kind:cancel?'occCancel':'occChange',id,index:1,date,title:'Серия'});
+  const option=$('orgEvent').selectedOptions[0],fields=['occDate','occStart','occEnd','occAudience'];
+  const draft=fields.map(key=>$(key).value);
   await $(button).onclick();
+  if(stage==='preview'&&noReload)expected.push(['orgList',owner],['occPending',owner]);
   assert.deepEqual(calls,expected);
   if(stage==='confirm'){
    assert.equal($('review').hidden,false);
+   assert.deepEqual(focus,['reviewHeading']);
+   assert.equal($('send').disabled,false);
    $('send').onclick();
    $('send').onclick();
-   expected.push(['meetConfirm',token]);
-   if(!noReload)expected.push(['orgList',owner],['occPending',owner]);
+   expected.push(['meetConfirm',token],['orgList',owner],['occPending',owner]);
    await tick();
   }
   assert.equal($('review').hidden,true);
@@ -86,5 +92,20 @@ for(const stage of ['preview','confirm'])for(const {name,code,message,text,noRel
   await tick();
   assert.deepEqual(calls,expected);
   assert.equal($('status').textContent,stage==='preview'&&!noReload?prefix+text:text);
+  assert.deepEqual(focus,stage==='preview'?[button]:['reviewHeading',button]);
+  if(noReload){
+   assert.equal($('orgEvent').selectedOptions[0],option);
+   assert.deepEqual(fields.map(key=>$(key).value),draft);
+   const rows=$('orgPending').children;
+   assert.equal(rows.length,populated?1:0);
+   if(populated){
+    assert.equal(rows[0].textContent,`${cancel?'Отмена':'Изменение'} экземпляра ${date} «Серия» — результат не подтверждён. `);
+    assert.equal(rows[0].children.length,1);
+    const [recover]=rows[0].children;
+    assert.equal(recover.textContent,'Проверить чтением');
+    assert.equal(recover.disabled,false);
+    assert.equal(typeof recover.onclick,'function');
+   }
+  }
  });
 }

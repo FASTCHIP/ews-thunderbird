@@ -12,8 +12,8 @@ for(const name of ['meeting-controller.js','organizer-controller.js','occurrence
 
 const owner='a@dept.invalid';
 const plain=value=>JSON.parse(JSON.stringify(value));
-function boot(entries){
-  const binding={key:owner,email:owner,hash:'owner-a',rows:[]};
+function boot(entries,rows=[]){
+  const binding={key:owner,email:owner,hash:'owner-a',rows};
   return new ctx.OccurrenceController({
     binding:key=>key===owner?binding:null,
     async readJournal(b){assert.equal(b,binding);return structuredClone(entries);},
@@ -36,6 +36,30 @@ test('orgList lists pending whole-meeting operations only',async()=>{
     {id:'meeting-change',kind:'change',at:100,ack:true,title:'План',start:'2030-10-25T09:00:00Z'},
     {id:'meeting-cancel',kind:'cancel',at:300,ack:false,title:'Обзор',start:'2030-10-25T10:00:00Z'}
   ]);
+});
+
+test('orgList preserves all-day occurrences and lists only eligible meetings in start order',async()=>{
+  const own={organizer:{address:owner},guests:[{address:'guest@dept.invalid'}]};
+  const occurrence={...own,id:'occ-2',title:'Семинар',a:'2030-10-25',itemType:'Occurrence',startTz:'Europe/Moscow',dateOnly:true};
+  const ctl=boot(mixedJournal(),[
+    {...own,id:'timed',title:'Обзор',a:'2030-10-25T10:00:00Z',itemType:'Single',startTz:'UTC',dateOnly:false},
+    {...occurrence,id:'cancelled',cancelled:true},
+    occurrence,
+    {...occurrence,id:'other',organizer:{address:'other@dept.invalid'}},
+    {...own,id:'legacy',title:'План',a:'2030-10-24T09:00:00Z'},
+    {...occurrence,id:'guestless',guests:[]}
+  ]);
+  assert.deepEqual(plain(await ctl.orgList(owner)),{
+    items:[
+      {id:'legacy',title:'План',start:'2030-10-24T09:00:00Z',type:'',startTz:'',dateOnly:false},
+      {id:'occ-2',title:'Семинар',start:'2030-10-25',type:'Occurrence',startTz:'Europe/Moscow',dateOnly:true},
+      {id:'timed',title:'Обзор',start:'2030-10-25T10:00:00Z',type:'Single',startTz:'UTC',dateOnly:false}
+    ],
+    pending:[
+      {id:'meeting-change',kind:'change',at:100,ack:true,title:'План',start:'2030-10-25T09:00:00Z'},
+      {id:'meeting-cancel',kind:'cancel',at:300,ack:false,title:'Обзор',start:'2030-10-25T10:00:00Z'}
+    ]
+  });
 });
 
 test('occPending lists pending occurrence operations with their slots',async()=>{
@@ -86,10 +110,21 @@ test('pending recovery UI only calls the matching endpoint for known kinds',asyn
   vm.runInContext(fs.readFileSync(filename,'utf8'),ui,{filename});
   await ui.OrganizerUI.list();
   assert.deepEqual(calls,[]);
-  const buttons=nodes.orgPending.children.flatMap(row=>row.children);
-  assert.equal(buttons.length,4);
-  // Recovery reloads the panel, so click the controls from the original render.
-  for(const button of buttons)await button.onclick();
+  // Each recovery rebuilds the panel. Only controls in the new render may act.
+  const buttons=()=>nodes.orgPending.children.flatMap(row=>row.children);
+  for(let i=0;i<4;i++){
+    const current=buttons();
+    assert.equal(current.length,4);
+    await current[i].onclick();
+    assert.equal(calls.length,i+1);
+    const fresh=buttons();
+    assert.equal(fresh.length,4);
+    for(const stale of current){
+      assert.ok(!fresh.includes(stale));
+      await stale.onclick();
+      assert.equal(calls.length,i+1,'detached recovery control must be inert');
+    }
+  }
   assert.deepEqual(calls,[
     ['orgRecover',owner,'meeting-change'],
     ['orgRecover',owner,'meeting-cancel'],

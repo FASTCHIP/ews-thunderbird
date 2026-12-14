@@ -94,7 +94,11 @@ async function harness(){
    assert.equal(b,binding);const token=String(soap.push({op,xml}));
    responses.set(token,exchange(op,xml));return token;
   }};
- const context=vm.createContext({$,document,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const context=vm.createContext({$,document,work:fn=>fn(),localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const note=/^function externalNote\(v\)\{[\s\S]*?^\}$/m.exec(source('meetings.js'));
+ assert.ok(note,'В meetings.js не найдена функция externalNote');
+ context.knownDomains=new Set(['dept.invalid']);
+ vm.runInContext(note[0],context,{filename:'xpi/meetings.js'});
  for(const name of ['zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller','organizer-controller','organizer-ui']){
   vm.runInContext(source(name+'.js'),context,{filename:`xpi/${name}.js`});
  }
@@ -175,6 +179,8 @@ test('Пробелы по краям прежнего места сохраня�
  assert.equal($(confirmBtn).disabled,false);
  assert.deepEqual(writes(soap),[]);
  assert.deepEqual(journalWrites,[]);
+ const lines=$('orgMasterMessage').textContent.split('\n');
+ assert.deepEqual(lines.filter(line=>line.startsWith('Внешн')),['Внешние адреса: получателей нет.']);
 
  await click(confirmBtn);
  assert.deepEqual(named(calls,'orgMasterConfirm'),[['orgMasterConfirm',token]]);

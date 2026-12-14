@@ -132,7 +132,9 @@ async function checkPreview(options){
  assert.equal(button.isConnected,true);
  assert.equal(button.visible,false); // #controls скрыт на отдельном экране подтверждения.
  assert.equal(get('review').visible,true);
- assert.equal(document.activeElement,get('review')); // Сводка получает фокус (tabindex="-1"), отправка — нет.
+ assert.equal(document.activeElement,get('reviewHeading')); // Заголовок получает фокус, отправка — нет.
+ assert.equal(get('reviewHeading').visible,true);
+ assert.equal(get('reviewHeading').getAttribute('tabindex'),'-1');
  assert.equal(button.disabled,false);
  assert.equal(button.getAttribute('aria-disabled'),null);
  assert.deepEqual(calls,previewCalls);

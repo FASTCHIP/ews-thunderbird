@@ -75,5 +75,10 @@ test('Часовое личное событие сохраняет местно
   const from=new Date(start),to=new Date(end);
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'локальный пояс';
   assert.deepEqual(calls,apiCalls(from.toISOString(),to.toISOString(),false));
-  assert.equal(text,reviewText(`${from.toLocaleString()} — ${to.toLocaleString()} (${zone})`));
+  const formatter=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'});
+  function offset(date){
+    const name=formatter.formatToParts(date).find(part=>part.type==='timeZoneName').value;
+    return name==='GMT'?'UTC+00:00':name.replace(/^GMT/,'UTC');
+  }
+  assert.equal(text,reviewText(`${from.toLocaleString()} ${offset(from)} — ${to.toLocaleString()} ${offset(to)} (часовой пояс компьютера: ${zone})`));
 });

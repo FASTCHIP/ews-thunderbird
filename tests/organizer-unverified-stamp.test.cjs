@@ -43,7 +43,7 @@ function fixture(ck,{unchanged=false,readError,firstRead}={}){
   const tell=text=>{$('status').textContent=text;};
   const ctx=vm.createContext({URL,Intl,$,tell,document:{createElement:element},
     async work(fn){tell('');try{await fn();}catch(e){tell(e.message);}},
-    RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){}},dates:()=>'',formatLocal:date=>date.toISOString(),
+    localInstant:d=>d.toLocaleString(),RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){}},timedInvitationRange:()=>'',formatLocal:date=>date.toISOString(),
   });
   for(const name of ['core','meeting-wire','organizer-wire','meeting-controller','organizer-controller','organizer-ui'])
     vm.runInContext(fs.readFileSync(`xpi/${name}.js`,'utf8'),ctx,{filename:`${name}.js`});

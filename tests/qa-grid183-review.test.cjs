@@ -27,7 +27,7 @@ function check(name,run,controls=[]){
   });
 }
 const flag='<t:FieldURI FieldURI="calendar:IsAllDayEvent"/>';
-const optIn="if(kind==='calendar'&&checkAllDay)extra.push('calendar:IsAllDayEvent');";
+const optIn="if(kind==='calendar'&&checkAllDay)extra.push('calendar:IsAllDayEvent','calendar:StartTimeZone','calendar:EndTimeZone');";
 const withoutKindGuard=()=>changed('wire',optIn,optIn.replace("kind==='calendar'&&",''));
 const requestFields=[
   'item:ParentFolderId','item:Subject','item:ResponseObjects','calendar:Start','calendar:End',
@@ -40,14 +40,14 @@ const requestFields=[
 function requestXml({Ews}){
   return Ews.wrap(`<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>${Ews.shape(requestFields)}</t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="letter"/></m:ItemIds></m:GetItem>`);
 }
-check('GetItem: опция календаря добавляет ровно одно поле; фактический запрос письма прежний',patch=>{
+check('GetItem: опция календаря добавляет только флаг и два пояса; фактический запрос письма прежний',patch=>{
   const ctx=boot(patch),W=ctx.MeetingWire;
   const base=W.detailsRequest('event','calendar');
   assert.equal(base.includes(flag),false,'календарь без опции');
   assert.equal(W.detailsRequest('event','calendar',false),base);
   const withFlag=W.detailsRequest('event','calendar',true);
   assert.equal(withFlag.split(flag).length,2,'календарь с опцией');
-  assert.equal(withFlag.replace(flag,''),base);
+  assert.equal(withFlag.replace(flag+'<t:FieldURI FieldURI="calendar:StartTimeZone"/><t:FieldURI FieldURI="calendar:EndTimeZone"/>',''),base);
   for(const value of [undefined,false])assert.equal(W.detailsRequest('letter','request',value),requestXml(ctx),'прежний XML письма');
 },[
   ['календарь без опции','wire',optIn,optIn.replace('&&checkAllDay','')],
@@ -164,7 +164,7 @@ check('view: linked → reference → d, в выдачу проходит тол
   ['приоритет linked','ctl','v.linked??v.reference??d','v.reference??v.linked??d'],
   ['приоритет reference','ctl','v.linked??v.reference??d','v.linked??d'],
   ['fallback d','ctl','v.linked??v.reference??d','v.linked??v.reference??{}'],
-  ['строгий boolean','ctl',').allDay===true?{allDay:true}',').allDay?{allDay:true}']
+  ['строгий boolean','ctl','source.allDay===true?{allDay:true,','source.allDay?{allDay:true,']
 ]);
 check('stamp: прежний сериализуемый набор; отсутствие, false и true дают тот же stamp',async patch=>{
   const ctx=boot(patch);
@@ -220,7 +220,8 @@ check('matchesNew: булев флаг для all-day, сравнение мом
 check('matchesPersonal: пропуск флага допустим для одиночной записи, но не для серии',patch=>{
   const {ctl}=fixture(boot(patch));
   const v={subject:'Личное',start,end,location:'',allDay:true,busy:'Busy',sensitivity:'Normal',reminder:{set:false},categories:['A']};
-  const d={subject:v.subject,start,end,itemType:'Single',isMeeting:false,allDay:true};
+  const d={subject:v.subject,start,end,itemType:'Single',isMeeting:false,allDay:true,categories:['A']};
+  assert.equal(ctl.matchesPersonal({...d,categories:undefined},v),false,'заданные категории обязательны');
   assert.equal(ctl.matchesPersonal(d,v),true);
   assert.equal(ctl.matchesPersonal({...d,allDay:undefined},v),true,'matchesPersonal допускает пропуск');
   assert.equal(ctl.matchesPersonal({...d,allDay:false},v),false,'matchesPersonal отвергает конфликт');
@@ -232,8 +233,8 @@ check('matchesPersonal: пропуск флага допустим для оди
   assert.equal(ctl.matchesPersonal({...master,allDay:undefined},series),false,'серия требует поле');
   assert.equal(ctl.matchesPersonal({...master,recurrence:{...recurrence,interval:2}},series),false);
 },[
-  ['matchesPersonal допускает пропуск','ctl','if(d.allDay!==undefined&&d.allDay!==v.allDay)return false;','if(d.allDay!==v.allDay)return false;'],
-  ['matchesPersonal отвергает конфликт','ctl','if(d.allDay!==undefined&&d.allDay!==v.allDay)return false;',''],
+  ['matchesPersonal допускает пропуск','ctl','if(d.allDay!==undefined&&d.allDay!==v.allDay)return mismatch;','if(d.allDay!==v.allDay)return mismatch;'],
+  ['matchesPersonal отвергает конфликт','ctl','if(d.allDay!==undefined&&d.allDay!==v.allDay)return mismatch;',''],
   ['серия требует поле','ctl',"['allDay','busy','sensitivity','reminderSet','categories']","['busy','sensitivity','reminderSet','categories']"]
 ]);
 
@@ -256,45 +257,63 @@ async function ui(patch,info,source=calendar){
   await $('verbs').children.find(b=>b.dataset.action==='accept').onclick();
   assert.deepEqual(replyCalls,[[key,source,'accept',undefined,undefined]]);
   assert.equal($('review').hidden,false,$('status').textContent);
-  return {card,confirmation:$('reviewText').textContent.split('\n')[3],
-    summary:show=>vm.runInContext(`invitationDateSummary(info,${show})`,ctx)};
+  const lines=$('reviewText').textContent.split('\n');
+  return {card,confirmation:lines[3],proposal:lines.find(line=>line.startsWith('Предложу другое время:')),
+    summary:()=>vm.runInContext('invitationDateSummary(info)',ctx)};
 }
 const view={owner,organizer:org,subject:'Встреча',actions:['accept'],start,end};
-const timed=info=>`${new Date(info.start).toLocaleString()} — ${new Date(info.end).toLocaleString()}`;
+const offsetFormat=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'});
+function instant(value){
+  const date=new Date(value);
+  const name=offsetFormat.formatToParts(date).find(p=>p.type==='timeZoneName').value;
+  return `${date.toLocaleString()} ${name==='GMT'?'UTC+00:00':name.replace(/^GMT/,'UTC')}`;
+}
+const timed=info=>`${instant(info.start)} — ${instant(info.end)} (часовой пояс компьютера: ${zone})`;
 const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'локальный пояс';
 const dayLine='2032-02-29 — 2032-03-02 (весь день)';
+const allDayDates={start:'2032-02-29',end:'2032-03-03'};
 check('Весь день: точный диапазон без времени/пояса в карточке и подтверждении',async patch=>{
-  const shown=await ui(patch,{...view,allDay:true});
-  for(const show of [false,true])assert.equal(shown.summary(show),dayLine,'исключённый конец');
+  const shown=await ui(patch,{...view,allDay:true,allDayDates});
+  assert.equal(shown.summary(),dayLine,'исключённый конец');
   assert.equal(shown.card,dayLine,'showInfo: даты');
   assert.equal(shown.confirmation,dayLine,'review: даты');
-  const single=await ui(patch,{...view,end:'2032-03-01T00:00:00Z',allDay:true});
+  const single=await ui(patch,{...view,end:'2032-03-01T00:00:00Z',allDay:true,allDayDates:{...allDayDates,end:'2032-03-01'}});
   assert.equal(single.card,'2032-02-29 — 2032-02-29 (весь день)');
-  const prefix=await ui(patch,{...view,start:'2032-02-29-invalid-suffix',allDay:true});
-  assert.equal(prefix.summary(true),dayLine,'сводка проверяет календарную часть, не суффикс');
+  const prefix=await ui(patch,{...view,start:'2032-02-29-invalid-suffix',allDay:true,allDayDates});
+  assert.equal(prefix.summary(),dayLine,'сводка использует календарные даты, не суффикс исходного момента');
 },[
   ['исключённый конец','ui','last.setUTCDate(last.getUTCDate()-1);\n return `${start}', 'last.setUTCDate(last.getUTCDate());\n return `${start}'],
   ['showInfo: даты','ui','${invitationDateSummary(info)}','${dates(info.start,info.end)}'],
-  ['review: даты','ui',"if(v.kind==='reply')return invitationDateSummary(v,true);",'']
+  ['review: даты','ui',"if(v.kind==='reply')return invitationDateSummary(v);",'']
 ]);
 check('Некорректные календарные даты, равный и обратный диапазон: заглушка в обоих местах',async patch=>{
-  for(const bounds of [{start:'2032-02-30'},{end:'2032-03-32'},{start:''},{end:start},{end:'2032-02-28'}]){
-    const shown=await ui(patch,{...view,...bounds,allDay:true});
+  for(const bounds of [{start:'2032-02-30'},{end:'2032-03-32'},{start:''},{end:allDayDates.start},{end:'2032-02-28'}]){
+    const shown=await ui(patch,{...view,allDay:true,allDayDates:{...allDayDates,...bounds}});
     assert.equal(shown.card,'— (весь день)','невалидный диапазон');
     assert.equal(shown.confirmation,'— (весь день)');
   }
 },[['невалидный диапазон','ui',"return '— (весь день)';","return '—';"]]);
-check('Timed: прежнее местное время карточки, тот же диапазон и пояс в подтверждении',async patch=>{
+check('Timed: местное время, смещения и пояс в карточке и подтверждении',async patch=>{
   for(const allDay of [undefined,false,'true']){
     const info={...view,start:'2032-03-01T10:15:00Z',end:'2032-03-01T11:30:00Z',allDay};
     const shown=await ui(patch,info);
-    assert.equal(shown.card,timed(info),'прежнее местное время');
-    assert.equal(shown.confirmation,`${timed(info)} (${zone})`,'прежний пояс ответа');
+    assert.equal(shown.card,timed(info),'местное время карточки');
+    assert.equal(shown.confirmation,timed(info),'пояс ответа');
   }
 },[
-  ['прежнее местное время','ui',"new Date(s).toLocaleString()+' — '+new Date(e).toLocaleString()","new Date(s).toISOString()+' — '+new Date(e).toISOString()"],
-  ['прежний пояс ответа','ui',"if(v.kind==='reply')return invitationDateSummary(v,true);","if(v.kind==='reply')return invitationDateSummary(v);"]
+  ['местное время карточки','ui','${date.toLocaleString()} ${localOffset(date)}','${date.toISOString()} ${localOffset(date)}'],
+  ['пояс ответа','ui','return invitationDateSummary(v);',"return invitationDateSummary(v).split(' (часовой пояс компьютера: ')[0];"]
 ]);
+test('Timed: предложение другого времени и некорректные даты',async()=>{
+  const proposal={start:'2032-03-04T12:00:00Z',end:'2032-03-04T13:00:00Z'};
+  const shown=await ui({},{...view,proposal});
+  assert.equal(shown.proposal,`Предложу другое время: ${timed(proposal)} (решает организатор; этот ответ тоже уйдёт)`);
+  for(const bounds of [{start:'invalid'},{end:''}]){
+    const invalid=await ui({},{...view,...bounds});
+    assert.equal(invalid.card,'—');
+    assert.equal(invalid.confirmation,'—');
+  }
+});
 async function unlinkedRequest(patch){
   const ctx=boot(patch),h=fixture(ctx,{linked:false,requestDays:[['true']]}),v=await h.invite();
   assert.deepEqual(h.calls.map(c=>c.id),['letter']);

@@ -8,6 +8,7 @@ const html=readFileSync('xpi/meetings.html','utf8');
 const organizer=readFileSync('xpi/organizer-ui.js','utf8');
 const meetings=readFileSync('xpi/meetings.js','utf8');
 const button='orgMasterConfirmBtn',status='orgMasterConfirmMessage',previewStatus='orgMasterMessage';
+const back='orgMasterBackBtn',heading='orgMasterReviewHeading';
 const token='preview-token',audience='SendToNone',row='occurrence-1';
 const old={subject:'Старая тема',location:'Старое место'},values={...old,subject:'Новая тема'};
 const view={kind:'masterChange',token,old,values,audience};
@@ -31,12 +32,13 @@ function element(tag,attrs=new Map()){
 }
 
 async function harness({detail=card,preview=()=>view,confirm=()=>({verified:true})}={}){
- const nodes=new Map(),calls=[];
+ const nodes=new Map(),calls=[],focuses=[];
  for(const [,tag,raw] of html.matchAll(/<([\w-]+)\b([^<>]*)>/g)){
   const attrs=new Map([...raw.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,name,value])=>[name,value??'']));
   if(attrs.has('id'))nodes.set(attrs.get('id'),element(tag,attrs));
  }
  const $=id=>nodes.get(id)??null;
+ for(const [id,node] of nodes)node.focus=()=>focuses.push(id);
  const document={getElementById:$,createElement:element,querySelectorAll(selector){
   const all=[...nodes.values()];
   if(selector==='button')return all.filter(node=>node.tag==='button');
@@ -64,12 +66,23 @@ async function harness({detail=card,preview=()=>view,confirm=()=>({verified:true
  assert.equal($('status').textContent,'');
  $('orgMasterSubject').value=values.subject;$('orgMasterAudience').value=audience;
  calls.length=0;
- return {$,calls,click,changeOwner,preview:()=>click('orgMasterPreviewBtn'),confirm:()=>click(button),
+ return {$,calls,focuses,click,changeOwner,preview:()=>click('orgMasterPreviewBtn'),confirm:()=>click(button),
   reset:()=>run('OrganizerUI.reset()'),setWarning:async()=>{
    run(`applyWriteMode({writeWarning:${JSON.stringify(warning)}})`);
    await run('OrganizerUI.list()');
    assert.match($('orgWarning').textContent,/Thunderbird 163/u);
   }};
+}
+
+function saveBack({$}){
+ assert.ok($(back),back);assert.ok($(heading),heading);
+ assert.equal($(back).hidden,false);assert.equal($(heading).hidden,false);
+ assert.equal($(back).disabled,false);
+ return $(back).onclick.bind($(back));
+}
+
+function reviewHidden({$}){
+ for(const id of [button,back,heading])assert.equal($(id).hidden,true,id);
 }
 
 function cleared({$}){
@@ -92,12 +105,18 @@ test('Подтверждение требует предпросмотра, пе
  const h=await harness({confirm:()=>reply});
  cleared(h);await h.confirm();assert.deepEqual(h.calls,[]);
  await h.preview();assert.equal(h.$(button).hidden,false);assert.equal(h.$(button).disabled,false);
+ const goBack=saveBack(h);
  const pending=h.confirm();assert.equal(h.$(button).disabled,true);
+ assert.deepEqual(h.calls.at(-1),['orgMasterConfirm',token]);
+ await goBack();
  await h.confirm();
  assert.deepEqual(h.calls,[['orgMasterPreview','a',card.id,card.stamp,{audience,subject:values.subject}],['orgMasterConfirm',token]]);
  resolve({verified:true});await pending;
- assert.equal(h.$(button).hidden,true);assert.equal(h.$(previewStatus).textContent,'');
+ reviewHidden(h);assert.equal(h.$(previewStatus).textContent,'');
  assert.equal(h.$(status).hidden,false);
+ assert.match(h.$(status).textContent,/подтверждено чтением/u);
+ assert.deepEqual(h.calls.filter(([name])=>name==='orgList'||name==='orgInspect'),
+  [['orgList','a'],['orgInspect','a',row]]);
  await h.confirm();assert.equal(h.calls.filter(([name])=>name==='orgMasterConfirm').length,1);
 });
 
@@ -143,9 +162,14 @@ test('Ошибка или неполный ответ предпросмотра
   [()=>({...view,token:null}),/не удалось получить полный предпросмотр/iu]]){
   let first=true;
   const h=await harness({preview:()=>{if(first){first=false;return view;}return failure();}});
-  await h.preview();assert.equal(h.$(button).hidden,false);await h.preview();
-  assert.match(h.$(previewStatus).textContent,reason);assert.equal(h.$(button).hidden,true);
-  const calls=h.calls.slice();await h.confirm();assert.deepEqual(h.calls,calls);
+  await h.preview();assert.equal(h.$(button).hidden,false);
+  const goBack=saveBack(h),oldConfirm=h.$(button).onclick.bind(h.$(button));
+  await h.preview();reviewHidden(h);
+  const error=h.$(previewStatus).textContent,calls=h.calls.slice(),focuses=h.focuses.slice();
+  assert.match(error,reason);
+  await goBack();reviewHidden(h);
+  assert.equal(h.$(previewStatus).textContent,error);assert.deepEqual(h.focuses,focuses);
+  await oldConfirm();await h.confirm();assert.deepEqual(h.calls,calls);
  }
 });
 

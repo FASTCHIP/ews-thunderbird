@@ -114,6 +114,7 @@ async function checkPublication(source,complete,skipped,status,reason){
   }
   const boxes=element();
   const update=runInNewContext(optionsSource+'\n;update',{
+    Date:class extends Date{static now(){return now;}},
     document:{getElementById:id=>id==='boxes'?boxes:null,createElement:element},
     browser:{ewsReader:{inspect:()=>api.inspectCalendars()}},setInterval(){},
   },{filename:'xpi/options.js'});

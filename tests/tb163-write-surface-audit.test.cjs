@@ -26,6 +26,7 @@ const rosterPreview='orgMasterRosterPreview';
 // Вложения, календарь, планировщик и справочник читают EWS или снимок.
 // Recover сверяет состояние EWS и может менять только локальный журнал; pending читает журнал.
 const reads={
+  personalList:'personalList',personalInspect:'personalInspect',
   availability:'availability',directorySearch:'directory',nativeDirectorySearch:'directory',
   meetAttachment:'attachment',meetAttachmentMail:'attachmentMail',meetInspect:'inspectInvitation',
   meetList:'list',meetMail:'mailSource',occPending:'occPending',occRecover:'occRecover',
@@ -38,6 +39,7 @@ const key='synthetic-key',id='synthetic-item',stamp='synthetic-stamp';
 const token='00112233-4455-4677-8899-aabbccddee01',audience='SendToNone';
 const change={start:'2030-07-01T10:00:00.000Z',end:'2030-07-01T11:00:00.000Z'};
 const inputs={
+  personalList:[key],personalInspect:[key,id],
   meetAttachment:[key,id,'synthetic-attachment'],meetAttachmentMail:[key,'<item@example.invalid>','synthetic-attachment'],
   meetConfirm:[token],orgMasterConfirm:[token],orgMasterPreview:[key,id,stamp,{subject:'Тема',audience}],
   orgMasterRosterPreview:[key,id,stamp,{members:{required:['guest@example.invalid'],optional:[],resources:[]}}],

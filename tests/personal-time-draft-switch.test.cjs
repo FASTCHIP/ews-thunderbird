@@ -10,7 +10,7 @@ const defaults=['2030-01-15T10:00','2030-01-15T11:00'];
 const nextDefaults=['2030-01-15T11:00','2030-01-15T12:00'];
 const textFields=['pSubject','pBody','pLocation','pCategories','pReminder'];
 
-async function harness(){
+async function harness(tab='tabPersonal'){
   const elements=new Map(),calls=[];
   function element(){
     return {value:'',type:'text',textContent:'',hidden:false,checked:false,dataset:{},
@@ -33,9 +33,9 @@ async function harness(){
   const OrganizerUI={bind(){},reset(){},isAction:()=>false};
   page.runInNewContext({Date:Clock,document,location:{hash:''},browser:{ewsReader:api},PlannerUI,OrganizerUI,RosterUI:{bind(){}}});
   await new Promise(resolve=>setImmediate(resolve));
-  await $('tabPersonal').onclick();
+  await $(tab).onclick();
   assert.deepEqual(calls.splice(0),[['inspect']]);
-  assert.equal($('personalForm').hidden,false);
+  assert.equal($('personalForm').hidden,tab!=='tabPersonal');
   return {$,calls,fields,values:()=>fields.map(field=>field.value),
     advanceHour:()=>{now=new Date(2030,0,15,10,30).getTime();},
     async switchBack(){
@@ -82,4 +82,108 @@ test('Нетронутая форма не предупреждает при с�
   assert.equal(h.$('switchText').textContent,'');
   assert.deepEqual(h.values(),nextDefaults);
   assert.deepEqual(h.calls,[['inspect']]);
+});
+
+for(const pair of [
+  ['Free','Normal'],['Tentative','Normal'],['OOF','Normal'],
+  ['Busy','Personal'],['Busy','Private'],['Busy','Confidential']
+])test(`Личное событие: только ${pair.join('/')} при смене ящика`,async()=>{
+  const {$,calls}=await harness(),clean=['Busy','Normal'];
+  function check(mail,expected,warning=false){
+    assert.equal($('switchNotice').hidden,!warning);
+    assert.equal($('owner').value,mail);
+    assert.deepEqual([$('pBusy').value,$('pSensitivity').value],expected);
+  }
+  async function change(mail){
+    $('owner').value=mail;
+    await $('owner').onchange();
+  }
+  check(owner,clean);
+  [$('pBusy').value,$('pSensitivity').value]=pair;
+  await change(otherOwner);
+  check(owner,pair,true);
+  await $('switchStay').onclick();
+  check(owner,pair);
+  await change(otherOwner);
+  check(owner,pair,true);
+  assert.deepEqual(calls,[]);
+  await $('switchConfirm').onclick();
+  check(otherOwner,clean);
+  await change(owner);
+  check(owner,pair);
+  [$('pBusy').value,$('pSensitivity').value]=clean;
+  for(const mail of [otherOwner,owner]){
+    await change(mail);
+    check(mail,clean);
+  }
+  assert.deepEqual(calls,[['inspect'],['inspect'],['inspect'],['inspect']]);
+});
+
+async function newMeeting(){
+  const {$,calls,advanceHour}=await harness('tabNew');
+  function check(mail,pair,warning=false){
+    assert.equal($('newForm').hidden,false);
+    assert.equal($('personalForm').hidden,true);
+    assert.equal($('switchNotice').hidden,!warning);
+    if(warning)assert.ok($('switchText').textContent.includes(mail));
+    else assert.equal($('switchText').textContent,'');
+    assert.equal($('owner').value,mail);
+    assert.deepEqual([$('start').value,$('end').value],pair);
+  }
+  async function change(mail){
+    $('owner').value=mail;
+    await $('owner').onchange();
+  }
+  async function roundTrip(){
+    for(const mail of [otherOwner,owner]){
+      await change(mail);
+      check(mail,nextDefaults);
+      assert.deepEqual(calls.splice(0),[['inspect']]);
+    }
+  }
+  check(owner,defaults);
+  return {$,calls,advanceHour,check,change,roundTrip};
+}
+
+for(const [name,id,value] of [
+  ['изменено только начало','start','2030-01-15T10:15'],
+  ['изменено только окончание','end','2030-01-15T11:15'],
+  ['очищено только окончание','end','']
+])test(`Новая встреча: ${name} при смене вкладки и ящика`,async()=>{
+  const {$,calls,advanceHour,check,change,roundTrip}=await newMeeting();
+  const pair=id==='start'?[value,defaults[1]]:[defaults[0],value];
+  $(id).value=value;
+  await $('tabPersonal').onclick();
+  assert.equal($('personalForm').hidden,false);
+  assert.equal($('newForm').hidden,true);
+  assert.equal($('switchNotice').hidden,true);
+  await $('tabNew').onclick();
+  check(owner,pair);
+  advanceHour();
+  await change(otherOwner);
+  check(owner,pair,true);
+  await $('switchStay').onclick();
+  check(owner,pair);
+  await change(otherOwner);
+  check(owner,pair,true);
+  assert.deepEqual(calls,[]);
+  await $('switchConfirm').onclick();
+  check(otherOwner,nextDefaults);
+  assert.deepEqual(calls.splice(0),[['inspect']]);
+  await change(owner);
+  check(owner,pair);
+  assert.deepEqual(calls.splice(0),[['inspect']]);
+  await change(otherOwner);
+  check(owner,pair,true);
+  await $('switchStay').onclick();
+  check(owner,pair);
+  assert.deepEqual(calls,[]);
+  [$('start').value,$('end').value]=defaults;
+  await roundTrip();
+});
+
+test('Новая встреча: ход часов не вызывает предупреждения для нетронутой формы',async()=>{
+  const {advanceHour,roundTrip}=await newMeeting();
+  advanceHour();
+  await roundTrip();
 });

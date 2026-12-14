@@ -58,7 +58,7 @@ async function setup(){
   meetConfirm:token=>api.orgSubmit(token),
   orgMasterConfirm:token=>api.orgSubmit(token),
   orgSubmit:token=>({accepted:true,verified:token==='edit'}),
-  orgList:()=>({items:[],pending:[]}),
+  orgList:()=>({items:[],pending:[]}),occPending:()=>[],
  };
  // Каждая граница API записывается, даже если вызов не предусмотрен сценарием.
  const api=new Proxy(methods,{get(target,name){
@@ -126,8 +126,33 @@ test('RosterUI: добавление, роль, удаление и только
  assert.deepEqual(calls.at(-1).at(-1).spec,calls[from][2]);
  assert.equal($('review').hidden,false);
  await $('send').fire('click');
- assert.deepEqual(since(from),['availability','orgPreview','meetConfirm','orgSubmit','orgList']);
+ assert.deepEqual(since(from),['availability','orgPreview','meetConfirm','orgSubmit','orgList','occPending']);
+ assert.deepEqual(calls.slice(from+4),[['orgList',owner],['occPending',owner]]);
  assert.deepEqual(calls[from+3],['orgSubmit','edit']);
+});
+
+test('RosterUI: скрытая кнопка ручного времени не отзывает слот для нового состава',async()=>{
+ const {$,ui,calls,open,pick,since}=await setup();
+ await open(meeting.id);
+ const from=calls.length;
+ await pick();
+ $('rosterEmail').value=ben;await $('rosterAdd').fire('click');
+ assert.equal($('rosterTimeGate').hidden,false);
+ await $('rosterManualTime').fire('click');
+ await pick();
+ const spec=calls.at(-1)[2],guard={spec,optionalConflicts:[]};
+ assert.deepEqual(spec.required,[anna,ben]);
+ assert.deepEqual(structuredClone(ui.guard()),guard);
+ assert.equal($('rosterTimeGate').hidden,true);
+ await $('rosterManualTime').fire('click');
+ assert.deepEqual(structuredClone(ui.guard()),guard);
+ assert.equal($('rosterTimeGate').hidden,true);
+ await $('orgChange').fire('click');
+ assert.equal($('review').hidden,false);
+ assert.deepEqual(calls.at(-1).at(-1),guard);
+ assert.equal($('reviewText').textContent.includes('Время выбрано вручную без проверки занятости.'),false);
+ await $('cancel').fire('click');
+ assert.deepEqual(since(from),['availability','availability','orgPreview']);
 });
 
 test('#orgMasterRoster: правка адресов и только notifyAll сбрасывают слот и токен',async()=>{
@@ -165,6 +190,11 @@ test('#orgMasterRoster: правка адресов и только notifyAll с
  await $('cancel').fire('click');
  from=calls.length;
  await preview();await confirm();
- assert.deepEqual(since(from),['orgMasterRosterPreview','orgMasterConfirm','orgSubmit']);
+ assert.deepEqual(since(from),['orgMasterRosterPreview','orgMasterConfirm','orgSubmit','orgList','occPending']);
+ assert.deepEqual(calls.slice(from+1),[['orgMasterConfirm','series-edit'],['orgSubmit','series-edit'],['orgList',owner],['occPending',owner]]);
+ assert.match(control('Message').textContent,/не подтверждено/iu);
+ assert.equal(control('ConfirmBtn').disabled,true);
+ assert.equal($('orgEvent').value,series.id);
+ await confirm();assert.equal(calls.length,from+5);
  assert.deepEqual(calls[from].at(-1),{members:{required:[anna,ben],optional:[],resources:[]},notifyAll:true});
 });

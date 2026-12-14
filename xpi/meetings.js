@@ -3,6 +3,7 @@
 const api=browser.ewsReader,$=id=>document.getElementById(id),label={accept:'Принять',tentative:'Предварительно принять',decline:'Отклонить'};
 let source=null,fromMessage=false,pending=null,busy=false,epoch=0,drafts=new Map(),bound=null,pendingSwitch=null,knownDomains=null;
 let writeWarning='',hasCalendars=false,switchMark=0;
+function meetingWritesBlocked(){return !!writeWarning;}
 function setWriteButton(button){
  if(!button)return;
  // Общий lock(false) не должен снова включить недоступные действия.
@@ -11,6 +12,10 @@ function setWriteButton(button){
  if(writeWarning)button.setAttribute?.('aria-disabled','true');else button.removeAttribute?.('aria-disabled');
 }
 function applyWriteMode(seen){
+ if(Array.isArray(seen?.calendars)){
+  personalMail.clear();
+  for(const c of seen.calendars)personalMail.set(c.key,c.mail);
+ }
  writeWarning=typeof seen?.writeWarning==='string'?seen.writeWarning:'';
  const notice=$('writeWarning');if(notice){notice.textContent=writeWarning;notice.hidden=!writeWarning;}
  for(const id of ['previewCreate','pPreview','send'])setWriteButton($(id));
@@ -28,8 +33,32 @@ function tellOccurrence(s){
  if(s)$('occBox').open=true;
  message.textContent=s;
 }
-let occurrenceOpener=null;
-function resetReview(){pending=null;occurrenceOpener=null;const review=$('review');if(review)review.hidden=true;const controls=$('controls');if(controls)controls.hidden=false;meetingAttachments.resume();personalAttachments.resume();setWriteButton($('send'));}
+const singleReviews=new WeakMap();
+let occurrenceOpener=null,occurrenceContext=null;
+let occurrenceGeneration=0;
+function invalidateOccurrencePreview(){
+ occurrenceGeneration++;
+ // После подтверждения токен уже изъят из pending; проверку результата не прерываем.
+ if(pending?.kind!=='occurrence'&&pending?.kind!=='occCancel')return;
+ resetReview();$('reviewText').textContent='';
+ if(!busy)lock(false);
+}
+function clearReviewBody(){
+ const details=$('reviewBody'),text=$('reviewBodyText');
+ if(details){details.open=false;details.hidden=true;}
+ if(text)text.textContent='';
+}
+let reviewGeneration=0,replyOpener=null;
+function resetReview(kind=pending?.kind){
+ reviewGeneration++;
+ pending=null;replyOpener=null;occurrenceOpener=null;occurrenceContext=null;
+ clearReviewBody();
+ if(kind==='create'||kind==='personal'){
+  const text=$('reviewText');if(text)text.textContent='';
+ }
+ const review=$('review');if(review)review.hidden=true;const controls=$('controls');if(controls)controls.hidden=false;
+ meetingAttachments.resume();personalAttachments.resume();setWriteButton($('send'));
+}
 function restoreOccurrenceFocus(opener){
  // Блокировка снимает фокус с кнопки. Не перехватываем его, если пользователь уже ушёл дальше.
  if(!document.activeElement||document.activeElement===document.body)opener?.focus?.();
@@ -40,6 +69,7 @@ function lock(on){
  syncMeetingDates();
  syncMeetingRecurrenceDisabled();
  syncPersonalRecurrenceDisabled();
+ personalBrowser?.sync();
  if(!on&&pendingAttachmentFocus){
   const {view,button}=pendingAttachmentFocus;pendingAttachmentFocus=null;
   if(view.current()&&view.box.contains(button)&&keepsAttachmentFocus(view,button))button.focus();
@@ -47,9 +77,21 @@ function lock(on){
 }
 async function work(fn,report=tell){if(busy)return;lock(true);if(report!==tellOccurrence||!occurrenceStatus())tell('');if(report!==tell)report('');try{await fn();}catch(e){report(e.message||'Ошибка EWS');}finally{lock(false);}}
 function dates(s,e){return new Date(s).toLocaleString()+' — '+new Date(e).toLocaleString();}
-function invitationDateSummary(info,showTimedZone=false){
- if(info?.allDay!==true)return dates(info?.start,info?.end)+(showTimedZone?' ('+zoneName()+')':'');
- const start=String(info.start??'').slice(0,10),end=String(info.end??'').slice(0,10),last=recDate(end);
+function localOffset(date){
+ const offset=-date.getTimezoneOffset(),minutes=Math.abs(offset),pad=n=>String(n).padStart(2,'0');
+ return `UTC${offset<0?'-':'+'}${pad(Math.floor(minutes/60))}:${pad(minutes%60)}`;
+}
+function localInstant(date){
+ return `${date.toLocaleString()} ${localOffset(date)}`;
+}
+function timedInvitationRange(start,end){
+ const first=new Date(start),last=new Date(end);
+ if(!Number.isFinite(first.getTime())||!Number.isFinite(last.getTime()))return '—';
+ return `${localInstant(first)} — ${localInstant(last)} (часовой пояс компьютера: ${zoneName()})`;
+}
+function invitationDateSummary(info){
+ if(info?.allDay!==true)return timedInvitationRange(info?.start,info?.end);
+ const {start,end}=info.allDayDates??{},last=recDate(end);
  if(!recDate(start)||!last||end<=start)return '— (весь день)';
  last.setUTCDate(last.getUTCDate()-1);
  return `${start} — ${last.toISOString().slice(0,10)} (весь день)`;
@@ -84,8 +126,9 @@ function meetingDayRange(){
  return {start,end};
 }
 function meetingTimeSummary(v){
- if(v.kind==='reply')return invitationDateSummary(v,true);
- if(v.kind!=='create'||v.allDay!==true)return dates(v.start,v.end)+' ('+zoneName()+')';
+ if(v.kind==='reply')return invitationDateSummary(v);
+ if(v.kind!=='create')return dates(v.start,v.end)+' ('+zoneName()+')';
+ if(v.allDay!==true)return timedInvitationRange(v.start,v.end);
  const last=recDate(v.end);last.setUTCDate(last.getUTCDate()-1);
  return `Весь день\nДата начала: ${v.start}\nПоследний день (включительно): ${last.toISOString().slice(0,10)}\nПредпросмотр: ничего не сохранено и не отправлено.`;
 }
@@ -312,8 +355,11 @@ function appendAttachmentSummary(summary,files=[]){
 const fieldNames=['subject','body','location','start','end','required','optional','resources','reminder','busy','sensitivity','categories'];
 function tab(){return $('orgPanel').hidden?($('replyPanel').hidden?($('personalForm').hidden?'new':'personal'):'reply'):'manage';}
 function ownerKey(){return String($('owner').value||'');}
-function fields(){const o={};for(const k of fieldNames)o[k]=$(k).value;return o;}
-function filled(f){return ['subject','body','location','required','optional','resources'].some(k=>String(f[k]||'').trim()!=='');}
+let meetingDefaultTimes;
+function fields(){const o={};for(const k of fieldNames)o[k]=$(k).value;if(tab()==='new')o.defaultTimes=meetingDefaultTimes;return o;}
+function filled(f){return (f.busy||'Busy')!=='Busy'||(f.sensitivity||'Normal')!=='Normal'||
+ (f.defaultTimes&&(f.start!==f.defaultTimes[0]||f.end!==f.defaultTimes[1]))||
+ ['subject','body','location','required','optional','resources','reminder','categories'].some(k=>String(f[k]||'').trim()!=='');}
 /* Personal appointment: no attendees exist, so nothing can be invited. */
 const pRecBlock='pRecurrenceBlock',pRecPrefix='pRec',pRec=suffix=>$(pRecPrefix+suffix);
 const pRecDefaults={Pattern:'',Interval:'1',DayOfMonth:'',EndKind:'none',Count:'1',EndDate:''};
@@ -403,7 +449,10 @@ function clearPersonalBoundOrderMessage(){
  if(!message||message.textContent!==personalBoundOrderMessage)return;
  const [start,end]=personalDateValues(),allDay=$('pAllDay').checked;
  const from=personalBoundMillis(start,allDay),to=personalBoundMillis(end,allDay);
- if(Number.isFinite(from)&&Number.isFinite(to)&&from<to)message.textContent='';
+ if(!Number.isFinite(from)||!Number.isFinite(to)||from>=to)return;
+ if(boundedPersonalDate($('pStart'),start,end,allDay,true)!==start)return;
+ if(boundedPersonalDate($('pEnd'),end,start,allDay,false)!==end)return;
+ message.textContent='';
 }
 function changePersonalStart(){
  const [start,end]=personalDateValues(),allDay=$('pAllDay').checked;
@@ -474,9 +523,164 @@ function changePersonalDateMode(){
  refreshPersonalRecurrence();
 }
 const personalDrafts=new Map(),pText=['pSubject','pBody','pLocation','pCategories','pReminder'],busyLabel={Free:'Свободно',Tentative:'Под вопросом',Busy:'Занято',OOF:'Нет на месте'},sensLabel={Normal:'Обычный',Personal:'Личный',Private:'Частный',Confidential:'Конфиденциальный'};
+function coverageBoundary(ms){
+ const d=new Date(ms),pad=(n,width=2)=>String(n).padStart(width,'0');
+ const day=`${pad(d.getDate())}.${pad(d.getMonth()+1)}.${pad(d.getFullYear(),4)}`;
+ const time=`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+ const fraction=d.getMilliseconds()?'.'+pad(d.getMilliseconds(),3):'';
+ return `${day} ${time}${fraction} ${localOffset(d)}`;
+}
+function coverageText(copy){
+ const {from,to,last,state,stale}=copy&&typeof copy==='object'&&!Array.isArray(copy)?copy:{};
+ const valid=ms=>Number.isInteger(ms)&&Number.isFinite(new Date(ms).getTime());
+ const bounds=valid(from)&&valid(to)&&from<to,published=valid(last)&&last>0&&last<=Date.now();
+ const period=bounds?`Период копии: с ${coverageBoundary(from)} до ${coverageBoundary(to)} (не включая)`:'Период копии неизвестен';
+ const publication=published?`Публикация: ${localInstant(new Date(last))}`:'Время публикации неизвестно';
+ const completeness=state==='partial'?'Копия неполная':
+  state==='complete'&&bounds&&published&&stale===false?'Период загружен полностью':'Полнота неизвестна';
+ return `${period} · ${publication} · ${completeness}`+(stale===true?' · Копия устарела':'');
+}
+// Просмотр не блокирует переходы: при смене контекста забываем и запрос, и его результат.
+const personalMail=new Map();
+function bindPersonalBrowser(){
+ const panel=$('pBrowse'),list=$('pList'),select=$('pCandidate'),open=$('pOpen'),status=$('pBrowseStatus'),detail=$('pDetail');
+ const pSearch=$('pSearch'),count=$('pCount'),coverage=$('pCoverage');
+ if(!panel||!list||!select||!open||!status||!detail||!pSearch||!count||!coverage)return;
+ let generation=0,loading=false;
+ const source=new Map(),intervals=new Map();
+ let dayFormat;
+ function allDayLabel({start,end}){
+  const first=recDate(start),last=recDate(end);
+  if(!first||!last||first.getUTCFullYear()===0||last<=first)throw Error();
+  // Граница конца исключается. Считаем и показываем дни без сдвига в местный пояс.
+  last.setUTCDate(last.getUTCDate()-1);
+  dayFormat??=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
+  return 'Весь день: '+dayFormat.format(first)+(last>first?' — '+dayFormat.format(last):'');
+ }
+ function timedBound(value){
+  if(typeof value!=='string'||!/^(?!0000)\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(value)||!recDate(value.slice(0,10)))throw Error();
+  return new Date(value);
+ }
+ function exchangeInstant(instant,zone){
+  if(!zone?.id)return 'зона не указана';
+  const {id,timeZone}=zone,unknown=`неизвестная зона (${id})`;
+  if(typeof timeZone!=='string'||!timeZone)return unknown;
+  try{
+   const format=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZoneName:'longOffset'});
+   const p=Object.fromEntries(format.formatToParts(instant).map(({type,value})=>[type,value]));
+   const offset=p.timeZoneName==='GMT'?'UTC+00:00':p.timeZoneName.replace(/^GMT/,'UTC');
+   return `${p.day}.${p.month}.${p.year.padStart(4,'0')} ${p.hour}:${p.minute}:${p.second} ${offset} (${id})`;
+  }catch{return unknown;}
+ }
+ function interval({allDay=false,start,end}){
+  if(typeof allDay!=='boolean'||typeof start!=='string'||typeof end!=='string')throw Error();
+  if(allDay)return {allDay,start,end,label:allDayLabel({start,end})};
+  const first=timedBound(start),last=timedBound(end);
+  if(!(first<last))throw Error();
+  return {allDay,start:first.getTime(),end:last.getTime(),label:`${localInstant(first)} — ${localInstant(last)} (${zoneName()})`};
+ }
+ function sync(){
+  panel.hidden=$('personalForm').hidden;
+  const disabled=busy||pendingSwitch!==null||!!pending||panel.hidden||!ownerKey()||bound!==ownerKey()+'|personal';
+  list.disabled=disabled||loading;
+  pSearch.disabled=disabled||!source.size;
+  select.disabled=disabled||!intervals.size;
+  open.disabled=disabled||loading||!intervals.has(select.value);
+ }
+ function clear(all=true){
+  generation++;loading=false;
+  if(all){source.clear();pSearch.value=count.textContent=coverage.textContent='';intervals.clear();select.replaceChildren?.();select.value='';}
+  status.textContent=detail.textContent='';detail.hidden=true;sync();
+ }
+ function render(){
+  const query=pSearch.value.trim().toLowerCase();
+  intervals.clear();select.replaceChildren();
+  for(const [id,row] of source){
+   if(!row.title.toLowerCase().includes(query))continue;
+   if(!intervals.size){
+    const prompt=document.createElement('option');prompt.value='';prompt.textContent='Выберите запись';select.append(prompt);
+   }
+   const option=document.createElement('option');option.value=id;
+   option.textContent=`${row.label} — ${row.title}`;
+   intervals.set(id,row);select.append(option);
+  }
+  select.value='';count.textContent=`Найдено: ${intervals.size} из ${source.size}`;
+  if(source.size&&!intervals.size)status.textContent='Нет совпадений по теме.';
+  sync();
+ }
+ function applyFilter(event){
+  if(pSearch.disabled||event?.isComposing)return;
+  clear(false);render();
+ }
+ pSearch.oninput=applyFilter;
+ pSearch.addEventListener?.('compositionend',()=>applyFilter());
+ pSearch.onkeydown=event=>{
+  if(event.key!=='Escape'||event.isComposing||pSearch.disabled)return;
+  event.preventDefault();pSearch.value='';applyFilter();
+ };
+ async function read(listing){
+  sync();if((listing?list:open).disabled)return;
+  const key=ownerKey(),id=select.value;
+  clear(listing);loading=true;sync();
+  const mark=generation,current=()=>mark===generation&&key===ownerKey()&&bound===key+'|personal'&&!pendingSwitch&&tab()==='personal'&&(listing||select.value===id);
+  status.textContent=listing?'Читаем кэш…':'Проверяем событие в Exchange…';
+  try{
+   if(listing){
+    const result=await api.personalList(key,true);
+    if(!current())return;
+    if(!result||typeof result!=='object'||Array.isArray(result)||result.key!==key||!Array.isArray(result.rows))throw Error();
+    const {rows,copy}=result;
+    for(const row of rows){
+     if(!row||typeof row!=='object'||Array.isArray(row))throw Error();
+     const {id,title}=row;
+     if(typeof id!=='string'||!id.trim()||source.has(id)||title!=null&&typeof title!=='string')throw Error();
+     source.set(id,Object.freeze({title:title||'Без темы',...interval(row)}));
+    }
+    render();
+    coverage.textContent=coverageText(copy);
+    status.textContent=rows.length?'Выберите запись для проверки.':'В кэше нет подходящих записей.';
+   }else{
+    const v=await api.personalInspect(key,id);
+    if(!current())return;
+    const mail=personalMail.get(key);
+    if(!mail||typeof v?.owner!=='string'||mail.toLowerCase()!==v.owner.toLowerCase())throw Error();
+    const listed=intervals.get(id),checked=interval(v);
+    if(listed.allDay!==checked.allDay||listed.start!==checked.start||listed.end!==checked.end){
+     clear();status.textContent='Время события изменилось. Обновите список и выберите запись заново.';
+     return;
+    }
+    const labelOf=(labels,value)=>Object.hasOwn(labels,value)?labels[value]:'нет данных';
+    const when=checked.allDay?checked.label:`Время: ${checked.label}`+
+     ` · Начало в Exchange: ${exchangeInstant(checked.start,v.startZone)}`+
+     ` · Конец в Exchange: ${exchangeInstant(checked.end,v.endZone)}`;
+    const categories=v.categories===undefined?'нет данных':v.categories.length?v.categories.join(', '):'нет';
+    let reminder='нет данных';
+    if(v.reminderSet===false)reminder='выключено';
+    if(v.reminderSet===true){
+     reminder=v.reminderMinutes===0?'в момент начала':v.reminderMinutes>0?`за ${v.reminderMinutes} мин`:'включено (интервал неизвестен)';
+    }
+    detail.textContent=`Ящик: ${v.owner} · Тема: ${v.subject||'Без темы'} · ${when} · Место: ${v.location||'—'} · Занятость: ${labelOf(busyLabel,v.busy)} · Конфиденциальность: ${labelOf(sensLabel,v.sensitivity)} · Категории: ${categories} · Напоминание: ${reminder}`;
+    const files=v.attachmentInfo?.files.map(({name,size})=>`${name} (${size} байт)`);
+    if(v.attachmentInfo?.partial)files.push('список неполный');
+    detail.textContent+=' · Вложения: '+(files?files.join(', ')||'нет':'нет данных');
+    if(typeof v.description==='string')detail.textContent+=`\nОписание: ${v.description||'нет'}`;
+    detail.hidden=false;status.textContent='Личное событие проверено по данным Exchange. Только просмотр.';
+   }
+  }catch{
+   if(!current())return;
+   clear(listing);
+   status.textContent=listing?'Не удалось прочитать список из кэша.':'Не удалось подтвердить личное событие в Exchange.';
+  }finally{if(mark===generation){loading=false;sync();}}
+ }
+ list.onclick=()=>read(true);open.onclick=()=>read(false);select.onchange=()=>clear(false);
+ return {clear,sync};
+}
+const personalBrowser=bindPersonalBrowser();
 function personalFields(){const o={};for(const k of pText)o[k]=$(k).value;o.pAllDay=!!$('pAllDay').checked;o.pBusy=$('pBusy').value;o.pSensitivity=$('pSensitivity').value;return o;}
 function personalFilled(f,dateValues=personalDateValues()){
- return f.pAllDay||pText.some(k=>String(f[k]||'').trim()!=='')||personalDefaultTimes.some((value,i)=>value!==dateValues[i]);
+ return f.pAllDay||(f.pBusy||'Busy')!=='Busy'||(f.pSensitivity||'Normal')!=='Normal'||
+  pText.some(k=>String(f[k]||'').trim()!=='')||personalDefaultTimes.some((value,i)=>value!==dateValues[i]);
 }
 function savePersonalDraft(){if(!bound)return;const f=personalFields();f.dateValues=personalDateValues();f.personalTimes=personalTimes;f.personalDays=personalDays;f.defaultTimes=personalDefaultTimes;f.recForm=personalRecFormState();f.startAnchor=personalStartAnchor;f.endEdited=personalEndEdited;if(personalFilled(f,f.dateValues)||f.recForm.values.Pattern||f.endEdited)personalDrafts.set(bound,f);else personalDrafts.delete(bound);}
 function applyPersonalDraft(){const f=personalDrafts.get(bound);for(const k of pText)$(k).value=f?.[k]??'';const allDay=$('pAllDay').checked=!!f?.pAllDay;$('pBusy').value=f?.pBusy||'Busy';$('pSensitivity').value=f?.pSensitivity||'Normal';personalTimes=f?.personalTimes??[];personalDays=f?.personalDays??null;personalDefaultTimes=f?.defaultTimes??defaultTimes();setPersonalDateMode(allDay,f?.dateValues??personalDefaultTimes);personalStartAnchor=f?.startAnchor??personalStartAnchor;personalEndEdited=!!f?.endEdited;restorePersonalRecForm(f?.recForm);
@@ -490,21 +694,68 @@ function restoreMeetingDates(f){
  syncMeetingDates();
 }
 function hasDraft(){if(!bound)return false;return tab()==='personal'?personalAttachments.hasDraft()||personalFilled(personalFields())||!!pRec('Pattern')?.value:filled(fields())||(tab()==='new'&&(meetingAttachments.hasDraft()||!!$('recPattern')?.value||meetingDatesFilled(meetingDateState())));}
-function saveDraft(){if(!bound)return;if(tab()==='personal'){savePersonalDraft();return;}const f=fields();if(tab()==='new'){f.recForm=recFormState();Object.assign(f,meetingDateState());}if(filled(f)||f.recForm?.values.recPattern||meetingDatesFilled(f))drafts.set(bound,f);else drafts.delete(bound);}
+function saveDraft(){
+ if(!bound||tab()==='manage')return;
+ if(tab()==='personal'){savePersonalDraft();return;}
+ const f=fields();
+ if(bound.endsWith('|new')){
+  f.recForm=recFormState();Object.assign(f,meetingDateState());
+  // Сохраняем только требование перепроверки, не сам выбор или согласие.
+  f.recheckTime=!!(PlannerUI.guard?.()||PlannerUI.stale?.()||PlannerUI.manual?.());
+ }
+ if(f.recheckTime||filled(f)||f.recForm?.values.recPattern||meetingDatesFilled(f))drafts.set(bound,f);else drafts.delete(bound);
+}
 function defaultTimes(){const d=new Date();d.setHours(d.getHours()+1,0,0,0);return [formatLocal(d),formatLocal(new Date(d.getTime()+3600000))];}
-function applyDraft(){if(bound&&bound.endsWith('|personal')){applyPersonalDraft();return;}const f=drafts.get(bound),t=defaultTimes();for(const k of ['subject','body','location','required','optional','resources','reminder','categories'])$(k).value=f?String(f[k]===undefined?'':f[k]):'';const s=f&&f.start?f.start:t[0],e=f&&f.end?f.end:t[1];$('start').value=s;$('end').value=e;$('busy').value=f&&f.busy?f.busy:'Busy';$('sensitivity').value=f&&f.sensitivity?f.sensitivity:'Normal';if(tab()==='new'){restoreMeetingDates(f);restoreRecForm(f?.recForm);}}
-function hideSwitch(){$('switchNotice').hidden=true;$('switchText').textContent='';}
+function setMeetingTimes(times,f){
+ if(tab()==='new')meetingDefaultTimes=times;
+ $('start').value=f?.start??times[0];$('end').value=f?.end??times[1];
+}
+function applyDraft(){if(bound&&bound.endsWith('|personal')){applyPersonalDraft();return;}const f=drafts.get(bound);for(const k of ['subject','body','location','required','optional','resources','reminder','categories'])$(k).value=f?String(f[k]===undefined?'':f[k]):'';setMeetingTimes(f?.defaultTimes??defaultTimes(),f);$('busy').value=f&&f.busy?f.busy:'Busy';$('sensitivity').value=f&&f.sensitivity?f.sensitivity:'Normal';if(tab()==='new'){restoreMeetingDates(f);restoreRecForm(f?.recForm);}}
+function hideSwitch(){$('switchNotice').hidden=true;$('switchText').textContent='';$('switchConfirm').onclick=()=>{};}
 function warnSwitch(next,text,stayLabel){
  pendingSwitch=next;$('switchText').textContent=text;
+ $('switchConfirm').onclick=()=>confirmSwitch(next);
+ $('switchConfirm').textContent=next.navigate?'Отбросить изменения и '+next.action:
+  next.edit!=null?'Отбросить изменения и переключиться':'Переключить и сохранить черновик';
+ personalBrowser?.clear();
  $('switchStay').setAttribute?.('aria-label',stayLabel);$('switchNotice').hidden=false;
 }
-async function switchTo(owner,mode,recheckMode=false){
+// Привязка черновиков определяется исходным списком, а не обновляемой картой personalMail.
+const selectorMail=new Map();
+function matchesSelector(owner,calendars){
+ const mail=selectorMail.get(owner);
+ if(typeof mail!=='string'||!mail.trim()||!Array.isArray(calendars))return false;
+ let found=false;
+ for(const c of calendars){
+  if(typeof c?.key!=='string'||!c.key.trim())return false;
+  if(c.key!==owner)continue;
+  if(found||typeof c.mail!=='string'||c.mail.toLowerCase()!==mail.toLowerCase())return false;
+  found=true;
+ }
+ return found;
+}
+async function switchTo(owner,mode,recheckMode=false,confirmed){
+ personalBrowser?.clear();
+ setListFreshness();
  const previous=bound?.split('|')[0]||'';
  const mark=++switchMark;
  $('owner').value=owner;
  if(recheckMode&&hasCalendars&&owner&&owner!==previous){
   // Поздний ответ прежнего ящика не должен включить действия в уже выбранном новом.
-  try{const seen=await api.inspect();if(mark===switchMark&&$('owner').value===owner)applyWriteMode(seen);}
+  try{
+   const seen=await api.inspect();
+   if(mark===switchMark&&$('owner').value===owner){
+    if(confirmed?.edit!=null&&!sameOrganizerEdit(confirmed)){
+     if(typeof seen?.writeWarning==='string'&&seen.writeWarning)applyWriteMode({writeWarning:seen.writeWarning});
+     throw Error('Редактор встречи изменился. Повторите переключение.');
+    }
+    if(!matchesSelector(owner,seen?.calendars)){
+     if(typeof seen?.writeWarning==='string'&&seen.writeWarning)applyWriteMode({writeWarning:seen.writeWarning});
+     throw Error('Не удалось подтвердить выбранный почтовый ящик. Переключение отменено.');
+    }
+    applyWriteMode(seen);
+   }
+  }
   catch(e){if(mark!==switchMark)return;if($('owner').value===owner)$('owner').value=previous;throw e;}
  }
  // Более позднее переключение уже началось: этот вызов не должен трогать bound и формы.
@@ -515,7 +766,16 @@ async function switchTo(owner,mode,recheckMode=false){
   const key=owner+'|'+mode;
   if(mode==='new')meetingAttachments.enter(key);else if(mode==='personal')personalAttachments.enter(key);
  }
- pendingSwitch=null;hideSwitch();saveDraft();if(previous!==owner)setListFreshness(false);const reply=mode==='reply',org=mode==='manage';$('newForm').hidden=mode!=='new';$('personalForm').hidden=mode!=='personal';$('replyPanel').hidden=!reply;$('orgPanel').hidden=!org;bound=owner+'|'+mode;const gen=++epoch;resetReview();resetInfo();PlannerUI.clearResults();OrganizerUI.reset();applyDraft();if(org)await OrganizerUI.list(()=>gen===epoch);else if(reply&&!fromMessage)await loadList();}
+ pendingSwitch=null;hideSwitch();saveDraft();const reply=mode==='reply',org=mode==='manage';$('newForm').hidden=mode!=='new';$('personalForm').hidden=mode!=='personal';$('replyPanel').hidden=!reply;$('orgPanel').hidden=!org;bound=owner+'|'+mode;const gen=++epoch;resetReview();resetInfo();
+ if(mode==='new'){
+  applyDraft();
+  // Оба сброса читают время формы. Для неподходящего интервала планировщик оставляет прежнюю длительность.
+  $('planDuration').value='60';
+ }
+ PlannerUI.clearResults({recheckTime:!!drafts.get(bound)?.recheckTime});
+ OrganizerUI.reset();
+ if(mode!=='new')applyDraft();
+ if(org)await OrganizerUI.list(()=>gen===epoch);else if(reply&&!fromMessage)await loadList();}
 async function switchMode(mode){const cur=ownerKey();await switchTo(cur||(bound?bound.split('|')[0]:''),mode);}
 function zoneName(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'локальный пояс'}catch{return 'локальный пояс'}}
 function externalNote(v){
@@ -530,6 +790,11 @@ const occurrenceUncertainText='Exchange мог применить операци
 function isOccurrenceUncertain(e){
  return e?.code==='OccurrenceUncertain'||(e?.code===undefined&&e?.message==='Не удалось выполнить операцию EWS: OccurrenceUncertain');
 }
+async function refreshOccurrencePending(context){
+ const current=()=>context.current()&&!writeWarning&&!$('writeWarning')?.textContent;
+ if(!current())return;
+ try{await OrganizerUI.list(current,false,true);}catch{/* Оставляем прежний журнал и сообщение об операции. */}
+}
 function isSeriesUnsupportedError(e){
  return e?.code==='SeriesUnsupported'||(e?.code===undefined&&e?.message==='Ответы на серии и отдельные экземпляры пока не поддерживаются.');
 }
@@ -537,6 +802,8 @@ function isSeriesUnsupportedError(e){
    дату слота из видимого начала: исключение могло быть перенесено на другой день. */
 async function previewListedOccurrence(kind){
  if(pending||$('orgPanel').hidden)return;
+ const generation=++occurrenceGeneration;
+ const from=$('occStart')?.value,to=$('occEnd')?.value;
  const select=$('orgEvent'),key=ownerKey(),id=select.value,date=$('occDate').value,audience=$('occAudience').value;
  if(!key||!id||id.length>4096||/[\x00-\x1f]/.test(id))throw Error('Не удалось определить экземпляр серии. Выберите строку в списке встреч организатора.');
  const day=Date.parse(date+'T00:00:00.000Z');
@@ -547,10 +814,14 @@ async function previewListedOccurrence(kind){
  const mismatch='Не удалось сопоставить экземпляр со строкой списка. Проверьте выбранную встречу и исходную дату экземпляра. Ничего не отправлено.';
  const option=select.selectedOptions[0],recorded=option?.dataset.start,start=Date.parse(recorded);
  if(!Number.isFinite(start))throw Error(mismatch);
- const current=()=>key===ownerKey()&&id===select.value&&option===select.selectedOptions[0]&&option.dataset.start===recorded&&date===$('occDate').value&&!$('orgPanel').hidden;
+ const current=()=>generation===occurrenceGeneration&&audience===$('occAudience').value&&from===$('occStart')?.value&&to===$('occEnd')?.value&&
+  key===ownerKey()&&id===select.value&&option===select.selectedOptions[0]&&option.dataset.start===recorded&&date===$('occDate').value&&!$('orgPanel').hidden;
+ const origin=epoch,sameOwner=()=>origin===epoch&&key===ownerKey()&&!$('orgPanel').hidden;
+ const context={sameOwner,current:()=>sameOwner()&&select===$('orgEvent')&&current()};
  let items,unchanged;
  try{try{await api.refresh(key);}catch(e){if(e?.code!=='NoPublication')throw e;}unchanged=current();items=(await api.orgList(key))?.items;}
- catch{throw Error(mismatch);}
+ catch{if(generation!==occurrenceGeneration)return;throw Error(mismatch);}
+ if(generation!==occurrenceGeneration)return;
  if(!unchanged||!current()||!Array.isArray(items))throw Error(mismatch);
  const rows=items.filter(x=>x.id===id);
  if(rows.length!==1||rows[0].start!==recorded)throw Error(mismatch);
@@ -560,17 +831,26 @@ async function previewListedOccurrence(kind){
  let v;
  try{v=kind==='occCancel'?await api.occCancelPreview(key,id,input):await api.occPreview(key,id,input);}
  catch(e){
-  if(isOccurrenceUncertain(e)){tellOccurrence(occurrenceUncertainText);return;}
+  if(generation!==occurrenceGeneration)return;
+  if(isOccurrenceUncertain(e)){
+   await refreshOccurrencePending(context);
+   if(context.current())tellOccurrence(occurrenceUncertainText);
+   return;
+  }
   throw Error('Предпросмотр экземпляра не получен. Проверьте выбранную встречу и исходную дату экземпляра. '+(e.message||'Ошибка EWS'));
  }
+ if(generation!==occurrenceGeneration)return;
  if(!current()||v?.kind!==kind||v.date!==date||v.audience!==audience||!v.token||Date.parse(v.old?.start)!==start)throw Error(mismatch);
- review(v);
+ return {v,context};
 }
 function reviewOccurrence(v){
  const cancel=v.kind==='occCancel',lines=[cancel?'Отмена только этого экземпляра серии':'Изменение только этого экземпляра серии',`Ящик организатора: ${v.owner}`,`Тема: ${v.subject}`,`Экземпляр: ${v.date} (номер ${v.index} в серии)`];
- lines.push(`${cancel?'Время':'Было'}: ${dates(v.old.start,v.old.end)}`);
- if(!cancel)lines.push(`Будет: ${dates(v.start,v.end)}`);
+ const range=({start,end})=>`${localInstant(new Date(start))} — ${localInstant(new Date(end))}`;
+ lines.push(`Часовой пояс компьютера: ${zoneName()}`);
+ lines.push(`${cancel?'Время':'Было'}: ${range(v.old)}`);
+ if(!cancel)lines.push(`Будет: ${range(v)}`);
  lines.push(v.notify?'Письма: '+(v.recipients.join(', ')||'—'):'Письма: не отправляются (явно выбрано «никому»).');
+ lines.push(externalNote({recipients:v.notify?v.recipients:[]}).replace(/^\n/,''));
  const roster=v.masterRoster;
  if(Array.isArray(roster?.addresses)&&roster.addresses.length)
   lines.push('',`${roster.label}: ${roster.addresses.join(', ')}`,'Справочно: это не список рассылки.','');
@@ -583,13 +863,28 @@ function personalAllDaySummary(v){
  const end=last.toISOString().slice(0,10);
  return 'Весь день: '+start+(end===start?'':' — '+end);
 }
+function reviewDescription(v){
+ const disclose=v.kind==='create'||v.kind==='personal';
+ const body=disclose?v.body:String(v.body||'');
+ if(typeof body!=='string'||!body.trim())return '';
+ const label='\nОписание: ',limit=200;
+ if(body.length<=limit)return label+body;
+ if(disclose){
+  const details=$('reviewBody'),text=$('reviewBodyText');
+  if(details&&text){text.textContent=body;details.hidden=false;}
+ }
+ const split=disclose&&body.codePointAt(limit-1)>0xffff;
+ return label+body.slice(0,split?limit-1:limit)+'…';
+}
 function review(v,manual){
+ replyOpener=null;
+ clearReviewBody();
  clearCurrentAttachmentSave();
  if(v.kind==='occurrence'||v.kind==='occCancel'){reviewOccurrence(v);pending=v;return;}
  pending=v;
- if(v.kind==='personal'){const r=v.reminder,rem=!r||r.set===false?'Без напоминания':'Напоминание: '+(typeof r==='number'?r:r.minutes)+' мин до начала',cats=Array.isArray(v.categories)?v.categories:[];$('reviewText').textContent=`Ящик: ${v.owner}\nЛичное событие в своём календаре\nПриглашения не отправляются: участников нет.\nТема: ${v.subject}\n`+(v.allDay?personalAllDaySummary(v):dates(v.start,v.end)+' ('+zoneName()+')')+(v.location?'\nМесто: '+v.location:'')+'\n'+rem+'\nЗанятость: '+(busyLabel[v.busy]||v.busy)+'\nДоступ: '+(sensLabel[v.sensitivity]||v.sensitivity)+(cats.length?'\nКатегории: '+cats.join(', '):'')+(v.body&&String(v.body).trim()?'\nОписание: '+(String(v.body).length>200?String(v.body).slice(0,200)+'…':String(v.body)):'');$('send').textContent='Создать событие';$('controls').hidden=true;$('review').hidden=false;return;}
- if(OrganizerUI.isAction(v.kind)){OrganizerUI.review(v);return;}$('reviewText').textContent=`Ящик отправителя: ${v.owner}\n${v.kind==='reply'?'Ответ: '+label[v.action]:'Новая встреча'}\nТема: ${v.subject}\n${meetingTimeSummary(v)}`+(v.location?'\nМесто: '+v.location:'')+(v.required?'\nОбязательные: '+(v.required.join(', ')||'—'):'')+(v.optional?'\nНеобязательные: '+(v.optional.join(', ')||'—'):'')+(v.required===undefined&&v.optional===undefined&&v.recipients?'\nПолучатели: '+v.recipients.join(', '):'')+externalNote(v)+(v.resources?.length?'\nРесурсы: '+v.resources.join(', ')+' (включены в запрос)':'')+(v.reminder!==undefined?'\nНапоминание: '+v.reminder+' мин до начала':'')+(v.busy?'\nЗанятость: '+(busyLabel[v.busy]||v.busy):'')+(v.sensitivity?'\nДоступ: '+(sensLabel[v.sensitivity]||v.sensitivity):'')+(v.categories?.length?'\nКатегории: '+v.categories.join(', '):'')+(v.body&&String(v.body).trim()?'\nОписание: '+(String(v.body).length>200?String(v.body).slice(0,200)+'…':String(v.body)):'')+(v.proposal?'\nПредложу другое время: '+dates(v.proposal.start,v.proposal.end)+' (решает организатор; этот ответ тоже уйдёт)':'')+(v.note?'\nКомментарий к ответу: '+v.note:'')+(v.optionalConflicts?.length?'\nНеобязательным участникам время может не подойти: '+v.optionalConflicts.join(', '):'')+(manual?'\nВремя выбрано вручную без проверки занятости.':'');$('send').textContent=v.kind==='create'?'Отправить приглашение':'Отправить ответ';$('controls').hidden=true;$('review').hidden=false;}
-function resetInfo(){resetAttachments();$('details').textContent='';$('verbs')?.replaceChildren();source=null;resetProposal();}
+ if(v.kind==='personal'){const r=v.reminder,rem=!r||r.set===false?'Без напоминания':'Напоминание: '+(typeof r==='number'?r:r.minutes)+' мин до начала',cats=Array.isArray(v.categories)?v.categories:[];$('reviewText').textContent=`Ящик: ${v.owner}\nЛичное событие в своём календаре\nПриглашения не отправляются: участников нет.\nТема: ${v.subject}\n`+(v.allDay?personalAllDaySummary(v):timedInvitationRange(v.start,v.end))+(v.location?'\nМесто: '+v.location:'')+'\n'+rem+'\nЗанятость: '+(busyLabel[v.busy]||v.busy)+'\nДоступ: '+(sensLabel[v.sensitivity]||v.sensitivity)+(cats.length?'\nКатегории: '+cats.join(', '):'')+reviewDescription(v);$('send').textContent='Создать событие';$('controls').hidden=true;$('review').hidden=false;return;}
+ if(OrganizerUI.isAction(v.kind)){OrganizerUI.review(v);return;}$('reviewText').textContent=`Ящик отправителя: ${v.owner}\n${v.kind==='reply'?'Ответ: '+label[v.action]:'Новая встреча'}\nТема: ${v.subject}\n${meetingTimeSummary(v)}`+(v.location?'\nМесто: '+v.location:'')+(v.required?'\nОбязательные: '+(v.required.join(', ')||'—'):'')+(v.optional?'\nНеобязательные: '+(v.optional.join(', ')||'—'):'')+(v.required===undefined&&v.optional===undefined&&v.recipients?'\nПолучатели: '+v.recipients.join(', '):'')+externalNote(v)+(v.resources?.length?'\nРесурсы: '+v.resources.join(', ')+' (включены в запрос)':'')+(v.reminder!==undefined?'\nНапоминание: '+v.reminder+' мин до начала':'')+(v.busy?'\nЗанятость: '+(busyLabel[v.busy]||v.busy):'')+(v.sensitivity?'\nДоступ: '+(sensLabel[v.sensitivity]||v.sensitivity):'')+(v.categories?.length?'\nКатегории: '+v.categories.join(', '):'')+reviewDescription(v)+(v.proposal?'\nПредложу другое время: '+timedInvitationRange(v.proposal.start,v.proposal.end)+' (решает организатор; этот ответ тоже уйдёт)':'')+(v.note?'\nКомментарий к ответу: '+v.note:'')+(v.optionalConflicts?.length?'\nНеобязательным участникам время может не подойти: '+v.optionalConflicts.join(', '):'')+(manual?'\nВремя выбрано вручную без проверки занятости.':'');$('send').textContent=v.kind==='create'?'Отправить приглашение':'Отправить ответ';$('controls').hidden=true;$('review').hidden=false;}
+function resetInfo(){if(pending?.kind==='reply')resetReview();resetAttachments();$('details').textContent='';$('verbs')?.replaceChildren();source=null;resetProposal();}
 /* «Другое время» доступно только с ProposeNewTime и не для встреч на весь день. */
 const allDayProposalRefusal='Для встречи на весь день предложить другое время нельзя: ответ уйдёт без нового времени.';
 let proposalAllDay=false;
@@ -814,36 +1109,102 @@ function showInfo(info,s,key){resetAttachments();source=s;$('details').textConte
   b.onclick=()=>{
    if(writeWarning||source!==s||busy)return;
    if(key!==ownerKey()){tell('Выбран другой почтовый ящик. Откройте приглашение заново.');return;}
-   return work(async()=>{const r=replyArgs();review(await api.meetReply(key,s,action,r[0],r[1]));});
+   const live=()=>source===s&&key===ownerKey()&&!writeWarning&&$('verbs')===verbs&&b.isConnected!==false&&
+    (verbs.contains?.(b)??Array.from(verbs.children??verbs.querySelectorAll?.('button')??[]).includes(b));
+   return previewWork(null,b,async current=>{
+    const r=replyArgs(),preview=await api.meetReply(key,s,action,r[0],r[1]);
+    if(!current()||preview?.kind!=='reply')return;
+    review(preview);replyOpener={button:b,live};return preview;
+   },live);
   };verbs.append(b);
  }}showProposal(info);showAttachments(info.attachments,s);}
 let listNote=null;
-function setListFreshness(localCopy){
- if(!listNote&&localCopy){
+function setListFreshness(text=''){
+ if(!listNote&&text){
   const picker=$('picker');if(!picker?.after)return;
   listNote=document.createElement('p');listNote.id='meetingListFreshness';listNote.setAttribute('role','status');picker.after(listNote);
  }
- if(listNote){listNote.hidden=!localCopy;listNote.textContent=localCopy?'Список из локальной копии: новых данных нет':'';}
+ if(listNote){listNote.hidden=!text;listNote.textContent=text;}
 }
-async function loadList(localCopy=false){const key=$('owner').value;resetInfo();$('event').replaceChildren();if(!key)return;const gen=++epoch,items=await api.meetList(key);if(gen!==epoch||key!==$('owner').value)return;for(const x of items){const o=document.createElement('option');o.value=x.id;o.textContent=new Date(x.start).toLocaleDateString()+' — '+x.title+' ('+x.organizer+')';$('event').append(o);}if(!items.length)tell('В выбранном календаре нет входящих встреч. Можно также открыть письмо-приглашение и нажать «Ответить через Exchange».');setListFreshness(localCopy);}
+function listStartDate(start){
+ if(typeof start!=='string')return '—';
+ const day=recDate(start.slice(0,10));
+ if(!day)return '—';
+ if(start.length===10)return day.toLocaleDateString(undefined,{timeZone:'UTC'})+' (весь день)';
+ if(start[10]!=='T')return '—';
+ const instant=new Date(start);
+ return Number.isFinite(instant.getTime())?localInstant(instant):'—';
+}
+async function loadList(noPublication=false){
+ const key=ownerKey(),gen=++epoch,mark=switchMark;
+ setListFreshness();resetInfo();$('event').replaceChildren();if(!key)return;
+ const current=()=>gen===epoch&&mark===switchMark&&key===ownerKey();
+ let result;
+ try{result=await api.meetList(key,true);}catch(e){if(current())throw e;return;}
+ if(!current())return;
+ const legacy=Array.isArray(result),items=legacy?result:result?.rows,copy=legacy?null:result?.copy;
+ const invalid='Не удалось прочитать список входящих встреч из локальной копии.';
+ if(!legacy&&(result?.key!==key||!Array.isArray(items)||!copy||typeof copy!=='object'||Array.isArray(copy)))throw Error(invalid);
+ const options=items.map(x=>{
+  if(typeof x?.id!=='string'||!x.id.trim())throw Error(invalid);
+  const o=document.createElement('option');o.value=x.id;o.textContent=listStartDate(x.start)+' — '+x.title+' ('+x.organizer+')';return o;
+ });
+ for(const option of options)$('event').append(option);
+ if(!items.length)tell('В локальной копии нет входящих встреч. Можно также открыть письмо-приглашение и нажать «Ответить через Exchange».');
+ setListFreshness((noPublication?'Показана локальная копия: новый снимок не опубликован · ':'')+coverageText(copy));
+}
 function warnAttachmentSwitch(next,loss){
  const prev=bound?.split('|')[0]||'';
  const text=next.recheckMode?'В черновике есть неотправленные данные для «'+prev+'». Переключение сохранит черновик только в памяти этой страницы.':'Сменить вкладку? Остальной черновик останется в памяти этой страницы.';
  warnSwitch({...next,loss},text+loss,next.recheckMode?'Остаться в текущем почтовом ящике':'Остаться на текущей вкладке');
 }
+function sameOrganizerEdit(n){
+ return tab()==='manage'&&bound===n.origin&&epoch===n.epoch&&OrganizerUI.unsavedEdit?.()===n.edit;
+}
+function guardOrganizerSwitch(owner,mode,recheckMode=false){
+ const edit=OrganizerUI.unsavedEdit?.();
+ if(edit==null)return false;
+ tell('');
+ const target=recheckMode?'почтового ящика':'вкладки';
+ warnSwitch({owner,mode,recheckMode,edit,origin:bound,epoch},
+  String(edit).includes('occ:')?`При смене ${target} несохранённые изменения ${edit.startsWith('series+')?'серии и ':''}экземпляра будут потеряны.`:
+  String(edit).startsWith('series:')?`Чтобы сменить ${recheckMode?'почтовый ящик':'вкладку'}, нужно отбросить несохранённые изменения серии.`:
+  `При смене ${target} несохранённые изменения встречи будут потеряны. Это касается и введённой причины отмены.`,
+  recheckMode?'Остаться в текущем почтовом ящике':'Остаться на текущей вкладке');
+ return true;
+}
 $('owner').onchange=()=>{const next=ownerKey(),prev=bound?bound.split('|')[0]:'';
  if(!next){$('owner').value=prev;return;}
- if(prev&&next!==prev&&hasDraft()){
+ if(tab()==='manage'){
+  $('owner').value=prev;
+  if(busy||next===prev||guardOrganizerSwitch(next,'manage',true))return;
+ }else if(prev&&next!==prev&&hasDraft()){
   $('owner').value=prev;const mode=tab();
   warnAttachmentSwitch({owner:next,mode,recheckMode:true},attachmentSwitchWarning());return;
  }
  return work(()=>switchTo(next,tab(),true));};
-$('switchConfirm').onclick=()=>{const n=pendingSwitch;if(!n||busy)return;
+function confirmSwitch(n){
+ if(!n||pendingSwitch!==n||busy)return;
+ if(n.navigate){
+  pendingSwitch=null;hideSwitch();
+  if(!pending&&ownerKey()+'|manage'===n.origin&&sameOrganizerEdit(n))return n.navigate();
+  return;
+ }
+ if(n.edit!=null&&(ownerKey()+'|manage'!==n.origin||!sameOrganizerEdit(n))){
+  pendingSwitch=null;hideSwitch();if(bound)$('owner').value=bound.split('|')[0];
+  tell('Редактор встречи изменился. Повторите переключение.');return;
+ }
  const loss=attachmentSwitchWarning();if(loss&&loss!==n.loss){warnAttachmentSwitch(n,loss);return;}
- pendingSwitch=null;hideSwitch();return work(()=>switchTo(n.owner,n.mode,n.recheckMode));};
-$('switchStay').onclick=()=>{pendingSwitch=null;hideSwitch();if(bound)$('owner').value=bound.split('|')[0];tell('Переключение отменено. Черновик не изменён.');};
+ pendingSwitch=null;hideSwitch();return work(()=>switchTo(n.owner,n.mode,n.recheckMode,n));}
+$('switchStay').onclick=()=>{
+ const next=pendingSwitch;if(!next)return;
+ pendingSwitch=null;hideSwitch();
+ if(next.navigate)return;
+ if(bound)$('owner').value=bound.split('|')[0];personalBrowser?.sync();tell('Переключение отменено. Черновик не изменён.');
+};
 function chooseTab(mode){
  if(busy)return;
+ if(tab()==='manage'&&(mode==='manage'||guardOrganizerSwitch(ownerKey(),mode)))return;
  const loss=mode!==tab()&&attachmentSwitchWarning();
  if(loss){
   const owner=ownerKey()||(bound?bound.split('|')[0]:'');
@@ -865,6 +1226,25 @@ function personalInput(){const subject=String($('pSubject').value||'').trim();if
  else{start=localIso($('pStart'));end=localIso($('pEnd'));if(end<=start)throw Error(personalOrderMessage(allDay,'Окончание должно быть позже начала.'));}
  const reminder=reminderOf($('pReminder').value),categories=categoriesOf($('pCategories').value);
  const v={subject,body:$('pBody').value,location:$('pLocation').value,start,end,allDay,busy:$('pBusy').value,sensitivity:$('pSensitivity').value,categories};if(reminder!==undefined)v.reminder=reminder;return v;}
+async function previewWork(form,button,build,valid=()=>true){
+ const original=document.activeElement,key=ownerKey(),generation=reviewGeneration,previous=pending;
+ const fromForm=form&&original&&(original===button||original.form===form||form.contains?.(original)||Array.from(form.elements||[]).includes(original));
+ const keepsFocus=()=>{
+  const active=document.activeElement;
+  return !active||active===document.body||(form?active===original&&fromForm:active===button);
+ };
+ const current=()=>generation===reviewGeneration&&key===ownerKey()&&valid();
+ let completed,canFocus=false;
+ await work(async()=>{
+  completed=await build(()=>{
+   // Скрытие формы может само переместить фокус на body.
+   canFocus=keepsFocus();
+   return current()&&pending===previous;
+  });
+ });
+ if(completed&&pending===completed&&current()&&!busy&&!$('review')?.hidden&&canFocus&&keepsFocus())
+  $('reviewHeading')?.focus?.();
+}
 $('personalForm').onsubmit=e=>{
  e.preventDefault();if(writeWarning)return;if(!enabled()){tell('Сначала выберите рабочий ящик.');return;}
  if(!personalAttachments.ready())return;
@@ -875,12 +1255,15 @@ $('personalForm').onsubmit=e=>{
   if(field.closest?.('#'+pRecBlock)||($('pAllDay').checked&&personalDateFields.some(id=>field===$(id))))continue;
   if(field.reportValidity?.()===false)return;
  }
- return work(async()=>{
+ return previewWork($('personalForm'),$('pPreview'),async current=>{
   const v=personalInput();if(recurrence)v.recurrence=recurrence;personalAttachments.addTo(v);
-  $('pMessage').textContent='';const preview=await api.personalCreate($('owner').value,v);review(preview);
+  $('pMessage').textContent='';const preview=await api.personalCreate($('owner').value,v);
+  if(!current())return;
+  review(preview);
   if(preview.kind==='personal'){
    if(recurrence)$('reviewText').textContent+='\n'+recurrenceSummary(recurrence,true);
-   if(appendAttachmentSummary(preview.attachments,v.attachments))personalAttachments.suspend();
+   if(!appendAttachmentSummary(preview.attachments,v.attachments))return;
+   personalAttachments.suspend();return preview;
   }
  });
 };
@@ -891,7 +1274,7 @@ $('newForm').onsubmit=e=>{
  // Повтор проверяем сами, а для остальных полей сохраняем нативную проверку.
  for(const field of $('newForm').elements||[])if(!field.closest?.('#recurrenceBlock')&&field.reportValidity?.()===false)return;
  if(error)return;
- return work(async()=>{
+ return previewWork($('newForm'),$('previewCreate'),async current=>{
   const allDay=meetingAllDay(),reminder=reminderOf($('reminder').value);
   const v={subject:$('subject').value,body:$('body').value,location:$('location').value,...(allDay?meetingDayRange():{start:localIso($('start')),end:localIso($('end'))}),required:addresses($('required').value),optional:addresses($('optional').value),resources:addresses($('resources').value),busy:$('busy').value,sensitivity:$('sensitivity').value,categories:categoriesOf($('categories').value),...(reminder===undefined?{}:{reminder})};
   if(allDay)v.allDay=true;
@@ -909,29 +1292,38 @@ $('newForm').onsubmit=e=>{
    const preview=guard?await api.plannedCreate($('owner').value,v,guard):await api.meetCreate($('owner').value,v);
    if(allDay&&(preview?.kind!=='create'||preview.allDay!==true||preview.start!==v.start||preview.end!==v.end))
     throw Error('Предпросмотр не подтвердил даты встречи на весь день. Повторите предпросмотр.');
+   if(!current())return;
    review(preview,manual);
    if(preview.kind==='create'){
     const text=$('reviewText');text.textContent+='\n'+summary;
-    if(appendAttachmentSummary(preview.attachments,v.attachments))meetingAttachments.suspend();
+    if(!appendAttachmentSummary(preview.attachments,v.attachments))return;
+    meetingAttachments.suspend();return preview;
    }
   }catch(e){if(guard)PlannerUI.invalidate();throw e;}
  });
 };
 $('loadEvent').onclick=()=>work(async()=>{const key=ownerKey(),id=$('event').value;resetInfo();if(!id)throw Error('Выберите входящую встречу.');const s={kind:'calendar',id},info=await api.meetInspect(key,s);if(key===ownerKey()&&id===$('event').value)showInfo(info,s,key);});$('event').onchange=resetInfo;
 $('refresh').onclick=()=>work(async()=>{
- setListFreshness(false);if(!$('owner').value)throw Error('Выберите ящик.');resetAttachments();
- let localCopy=false;
- await api.refresh($('owner').value).catch(e=>{if(e?.code!=='NoPublication')throw e;localCopy=true;});
- await loadList(localCopy);
+ const key=ownerKey(),gen=epoch,mark=switchMark;
+ setListFreshness();if(!key)throw Error('Выберите ящик.');resetAttachments();
+ const current=()=>key===ownerKey()&&gen===epoch&&mark===switchMark;
+ let noPublication=false;
+ try{await api.refresh(key);}catch(e){if(!current())return;if(e?.code!=='NoPublication')throw e;noPublication=true;}
+ if(current())await loadList(noPublication);
 });
-$('cancel').onclick=()=>{const opener=occurrenceOpener;resetReview();lock(false);
+$('cancel').onclick=()=>{const opener=occurrenceOpener,kind=pending?.kind;
+ const reply=kind==='reply'&&!replyOpener?.button.disabled?replyOpener:null;
+ resetReview();lock(false);
  if(opener){tellOccurrence('Ничего не отправлено.');opener.focus?.();}else tell('Ничего не отправлено.');
+ if(kind==='create')$('previewCreate')?.focus?.();
+ if(kind==='personal')$('pPreview')?.focus?.();
+ if(reply?.live()&&!reply.button.disabled&&!reply.button.hidden)reply.button.focus?.();
 };
 $('send').onclick=()=>{const v=pending;if(!v||busy)return;
  if(writeWarning){tell(writeWarning);return;}
  pending=null;
  const occ=v.kind==='occurrence'||v.kind==='occCancel';
- const opener=occurrenceOpener;let refused=false;
+ const opener=occurrenceOpener,context=occurrenceContext;let refused=false,focusCurrent=null;
  // Записываем итог после возврата к форме: скрытая live-область его не объявит.
  let outcome;
  const report=occ?text=>{outcome=text;}:tell;
@@ -951,13 +1343,16 @@ $('send').onclick=()=>{const v=pending;if(!v||busy)return;
  const readback=r.duplicate?(verified?' Первоначальный результат проверен чтением.':' Первоначальный результат чтением не подтверждён.'):(verified?' Изменение проверено чтением.':' Событие пока не подтверждено чтением. Проверьте календарь.');
  let reason='';
  if(!verified&&!r.duplicate&&typeof r.verificationReason==='string'&&r.verificationReason.trim()){
-  reason=r.verificationReason==='AttachmentCountMismatch'?'Число файлов не совпало.':
+  reason=r.verificationReason==='PersonalLocationMismatch'?'Не удалось подтвердить место события.':
+   r.verificationReason==='PersonalCategoriesMismatch'?'Не удалось подтвердить категории события.':
+   r.verificationReason==='PersonalReminderMismatch'?'Не удалось подтвердить напоминание.':
+   r.verificationReason==='AttachmentCountMismatch'?'Число файлов не совпало.':
    r.verificationReason==='AttachmentNameMismatch'?'Имена файлов не совпали.':
    r.verificationReason==='AttachmentSizeMismatch'?'Размер файлов не совпал.':'Вложения не удалось подтвердить.';
  }
  tell(outcome+readback+(reason?'\n'+reason:''));
  return;
-}if(OrganizerUI.isAction(v.kind)){await OrganizerUI.finish(v,r);return;}if(v.kind==='create'){meetingAttachments.clear();$('newForm').reset();drafts.delete(bound);PlannerUI.resetOwner();const [start,end]=defaultTimes();$('start').value=start;$('end').value=end;restoreRecForm();}resetInfo();
+}if(OrganizerUI.isAction(v.kind)){await OrganizerUI.finish(v,r);return;}if(v.kind==='create'){meetingAttachments.clear();$('newForm').reset();drafts.delete(bound);setMeetingTimes(defaultTimes());PlannerUI.resetOwner();restoreRecForm();}resetInfo();
  const readback=r.verified===true?'Изменение в календаре проверено.':'Изменение в календаре пока не подтверждено повторным чтением.';
  if(r.duplicate){
   const proposal=v.proposal?'Прежнее предложение другого времени было запросом; решение остаётся за организатором. ':'';
@@ -966,29 +1361,63 @@ $('send').onclick=()=>{const v=pending;if(!v||busy)return;
  const proposal=v.proposal?'Exchange принял запрос на другое время вместе с ответом; решение остаётся за организатором. ':'';
  tell(proposal+'Exchange принял отправку. '+readback+' Запрошенное уведомление: '+audience+'.');}else{refused=occ;report('Результат отправки неизвестен. Повторная отправка не выполняется. Проверьте календарь и папку «Отправленные» в Exchange.');}}catch(e){
  refused=occ;
- if(occ&&isOccurrenceUncertain(e)){report(occurrenceUncertainText);return;}
+ if((v.kind==='change'||v.kind==='cancel')&&!v.proposal){
+  const handled=singleReviews.get(v)?.(e);
+  if(handled){$('reviewText').textContent='';await handled;return;}
+ }
+ if(occ&&isOccurrenceUncertain(e)){
+  focusCurrent=context?.current;
+  if(context)await refreshOccurrencePending(context);
+  // Правки формы могут отменить обновление журнала, но не результат уже отправленного запроса.
+  if(!context||context.sameOwner())report(occurrenceUncertainText);
+  return;
+ }
  if(v.kind==='create'||OrganizerUI.isAction(v.kind))PlannerUI.invalidate();if(OrganizerUI.isAction(v.kind)){OrganizerUI.reset();try{await OrganizerUI.list(null,!occ);}catch{}}throw e;
-}finally{resetReview();if(outcome!==undefined)tellOccurrence(outcome);}},occ?tellOccurrence:tell);
- return occ?result.then(()=>{if(refused)restoreOccurrenceFocus(opener);}):result;
+}finally{resetReview(v.kind);if(outcome!==undefined)tellOccurrence(outcome);}},occ?tellOccurrence:tell);
+ return occ?result.then(()=>{
+  if(refused&&(!focusCurrent||focusCurrent()))restoreOccurrenceFocus(opener);
+ }):result;
 };
-async function init(){const seen=await api.inspect();knownDomains=seen&&seen.cfg&&Array.isArray(seen.cfg.domains)&&seen.cfg.domains.length?new Set(seen.cfg.domains.map(x=>String(x).toLowerCase())):null;applyWriteMode(seen);hasCalendars=seen.calendars.length>0;for(const c of seen.calendars){const o=document.createElement('option');o.value=c.key;o.textContent=c.mail;$('owner').append(o);}if(seen.calendars.length===1)$('owner').value=seen.calendars[0].key;
+async function init(){const seen=await api.inspect();knownDomains=seen&&seen.cfg&&Array.isArray(seen.cfg.domains)&&seen.cfg.domains.length?new Set(seen.cfg.domains.map(x=>String(x).toLowerCase())):null;applyWriteMode(seen);hasCalendars=seen.calendars.length>0;
+ for(const c of seen.calendars){
+  selectorMail.set(c.key,selectorMail.has(c.key)?null:c.mail);
+  const o=document.createElement('option');o.value=c.key;o.textContent=c.mail;$('owner').append(o);
+ }
+ if(seen.calendars.length===1)$('owner').value=seen.calendars[0].key;
  const start=new Date();start.setHours(start.getHours()+1,0,0,0);$('start').value=formatLocal(start);$('end').value=formatLocal(new Date(start.getTime()+3600000));$('zone').textContent='Часовой пояс этого компьютера: '+Intl.DateTimeFormat().resolvedOptions().timeZone;
  if(location.hash.startsWith('#mail-')){$('tabOrg').hidden=true;fromMessage=true;$('owner').disabled=true;$('tabNew').hidden=true;$('tabPersonal').hidden=true;$('tabReply').hidden=true;$('picker').hidden=true;$('fromMail').hidden=false;const c=await browser.runtime.sendMessage({type:'exchange-mail-context',key:location.hash.slice(6)});if(!c||c.error)throw Error(c?.error||'Откройте письмо снова.');let d=null;try{d=await api.meetMail(c.account,c.header);}catch(e){
   // api.js сохраняет известные коды; прежний текст — запасной путь при отсутствии кода.
   // Это приглашение, а не предложение другого времени.
   if(isSeriesUnsupportedError(e))throw e;
   const p=await api.meetProposalMail(c.account,c.header);if(!p)throw e;$('owner').value=p.key;bound=p.key+'|manage';await switchMode('manage');review(p.view);return;}await switchMode('reply');$('owner').value=d.key;bound=d.key+'|reply';showInfo(d.info,d.source,d.key);}
- else if(location.hash.startsWith('#ctx-')){const c=await api.meetContext(location.hash.slice(5));if(!c||!seen.calendars.some(x=>x.key===c.key))throw Error('Выберите календарь или приглашение снова.');$('owner').value=c.key;if(c.kind==='manage'){fromMessage=true;for(const k of ['tabNew','tabPersonal','tabReply','tabOrg'])$(k).hidden=true;await switchMode('manage');$('orgEvent').value=c.id;await OrganizerUI.open();if(c.focus==='cancel'&&!$('orgCancelBox').hidden){$('orgCancelBox').open=true;$('orgReason').focus();}}else if(c.kind==='reply'){$('tabOrg').hidden=true;fromMessage=true;$('picker').hidden=true;$('tabNew').hidden=true;$('tabPersonal').hidden=true;$('tabReply').hidden=true;await switchMode('reply');const s={kind:'calendar',id:c.id};showInfo(await api.meetInspect(c.key,s),s,c.key);}else{await switchMode('new');if(c.start){$('start').value=formatLocal(new Date(c.start));$('end').value=formatLocal(new Date(c.start+3600000));PlannerUI.setEdit(null);}}}
+ else if(location.hash.startsWith('#ctx-')){const c=await api.meetContext(location.hash.slice(5));if(!c||!seen.calendars.some(x=>x.key===c.key))throw Error('Выберите календарь или приглашение снова.');$('owner').value=c.key;if(c.kind==='manage'){fromMessage=true;for(const k of ['tabNew','tabPersonal','tabReply','tabOrg'])$(k).hidden=true;await switchMode('manage');$('orgEvent').value=c.id;await OrganizerUI.open();if(c.focus==='cancel'&&!$('orgCancelBox').hidden){$('orgCancelBox').open=true;$('orgReason').focus();}}else if(c.kind==='reply'){$('tabOrg').hidden=true;fromMessage=true;$('picker').hidden=true;$('tabNew').hidden=true;$('tabPersonal').hidden=true;$('tabReply').hidden=true;await switchMode('reply');const s={kind:'calendar',id:c.id};showInfo(await api.meetInspect(c.key,s),s,c.key);}else{await switchMode('new');if(c.start){setMeetingTimes([formatLocal(new Date(c.start)),formatLocal(new Date(c.start+3600000))]);PlannerUI.setEdit(null);}}}
  else{await switchMode('new');if(!seen.calendars.length)tell('Сначала подключите корпоративный календарь в настройках.');}}
 function bindOccurrenceEntry(){
  // Выбор строки и отказ подтверждения скрывают orgDetail, но не форму экземпляра.
  const box=$('occBox');if(box?.parentElement&&box.parentElement===$('orgDetail'))$('orgPanel').append(box);
  for(const [id,kind] of [['occPreview','occurrence'],['occCancelPreview','occCancel']]){
   const b=$(id);if(b)b.onclick=async()=>{
-   if(busy||pending)return;
-   await work(()=>previewListedOccurrence(kind),tellOccurrence);
-   if(pending?.kind===kind){occurrenceOpener=b;$('send').focus?.();}
-   else restoreOccurrenceFocus(b);
+   if(busy||pending||pendingSwitch?.owner&&pendingSwitch.owner!==ownerKey())return;
+   const key=ownerKey(),origin=epoch,revision=reviewGeneration;
+   const current=()=>key===ownerKey()&&origin===epoch&&revision===reviewGeneration&&!pendingSwitch;
+   const keepsFocus=()=>{
+    const active=document.activeElement;
+    return !active||active===document.body||active===b;
+   };
+   let completed,canFocus=false;
+   const result=work(async()=>{
+    const preview=await previewListedOccurrence(kind);
+    if(!preview||pending||!current()||!preview.context.current())return;
+    // Скрытие полей само возвращает фокус на body.
+    canFocus=keepsFocus();
+    review(preview.v);
+    occurrenceContext=preview.context;occurrenceOpener=b;completed=preview.v;
+   },tellOccurrence),generation=occurrenceGeneration;
+   await result;
+   if(!current()||generation!==occurrenceGeneration||busy)return;
+   if(!completed){if(!pending)restoreOccurrenceFocus(b);return;}
+   if(pending===completed&&occurrenceContext?.current()&&!$('review').hidden&&canFocus&&keepsFocus())
+    $('reviewHeading')?.focus?.();
   };
  }
 }

@@ -25,8 +25,9 @@ function el(tag,hidden=false){
   append(node){this.children.push(node);},replaceChildren(){this.children=[];this.value='';},
   querySelectorAll(tag){return this.children.filter(node=>node.tag===tag);}};
 }
-async function open({mail=true,allDay=false,program=script}={}){
- const nodes=new Map(),calls=[],writes=[],faults=[];
+async function open({mail=true,allDay=false,program=script,processed=false,instants={start,end},
+ allDayDates={start:'2030-07-31',end:'2030-08-03'},letterDates}={}){
+ const nodes=new Map(),calls=[],writes=[],faults=[],results={};
  for(const [,tag,attrs,id] of html.matchAll(/<([\w-]+)([^>]*\bid="([^"]+)"[^>]*)>/g)){
   nodes.set(id,el(tag,/(?:^|\s)hidden(?:\s|$)/.test(attrs)));
  }
@@ -35,11 +36,12 @@ async function open({mail=true,allDay=false,program=script}={}){
   const elements=[...nodes.values(),...$('verbs').children];
   return elements.filter(e=>selector==='button'?e.tag==='button':['input','select','textarea'].includes(e.tag)&&e!==$('owner'));
  }};
- const event={...calendarSource,ck:'ck-event',folder:'calendar',uid:'uid-1',subject,start,end,org:organizer,
+ const event={...calendarSource,ck:'ck-event',folder:'calendar',uid:'uid-1',subject,...instants,org:organizer,
   guests:[owner],isMeeting:true,itemType:'Single',mine:'NeedsAction',actions:['accept'],proposable:true};
  const request={...event,...mailSource,id:'request-1',ck:'ck-request',folder:'inbox',
-  attachments:{unparsed:true}};
- function linkAllDay(){request.link=event.id;event.allDay=true;}
+  processed,attachments:{unparsed:true}};
+ if(letterDates)request.allDayDates=letterDates;
+ function linkAllDay(){request.link=event.id;event.allDay=true;event.allDayDates=allDayDates;}
  if(allDay)linkAllDay();
  const box={key,email:owner,ready:true,rows:[event],c:{getProperty:()=>false}};
  const methods={inspect:()=>({calendars:[{key,mail:owner}]}),
@@ -49,7 +51,7 @@ async function open({mail=true,allDay=false,program=script}={}){
  const api=new Proxy(methods,{get(target,name){return async(...args)=>{
   calls.push([name,...structuredClone(args)]);
   assert.ok(Object.hasOwn(target,name),`Неожиданный запрос API: ${String(name)}`);
-  try{return await target[name](...args);}catch(e){faults.push(e.code);throw e;}
+  try{return results[name]=await target[name](...args);}catch(e){faults.push(e.code);throw e;}
  };}});
  const ctx=vm.createContext({document,location:{hash:mail?'#mail-test':'#ctx-test'},browser:{ewsReader:api,
   runtime:{async sendMessage(message){calls.push(['sendMessage',structuredClone(message)]);return {account:key,header:mailSource.internetId};}}},
@@ -76,10 +78,16 @@ async function open({mail=true,allDay=false,program=script}={}){
  check(...(mail?mailCalls:calendarCalls));
  assert.equal($('status').textContent,'');
  assert.equal($('replyPanel').hidden,false);
- return {$,check,faults,linkAllDay,accept:$('verbs').children.find(b=>b.dataset.action==='accept')};
+ return {$,check,faults,linkAllDay,results,previews:ctl.previews,accept:$('verbs').children.find(b=>b.dataset.action==='accept')};
 }
 
-const timedLine=`${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()}`;
+const offsets=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'});
+function localTime(value){
+ const date=new Date(value);
+ const offset=offsets.formatToParts(date).find(part=>part.type==='timeZoneName').value;
+ return `${date.toLocaleString()} ${offset==='GMT'?'UTC+00:00':offset.replace(/^GMT/,'UTC')}`;
+}
+const timedLine=`${localTime(start)} — ${localTime(end)} (часовой пояс компьютера: ${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
 function expectCard(h,lines,message){
  assert.deepEqual(h.$('details').textContent.split('\n'),lines,message);
 }
@@ -94,6 +102,32 @@ test('(а) В письме с allDay:true видны только даты, бе
  assert.equal(h.$('proposeBox').hidden,true);
  assert.equal(h.$('proposeAllDayNote').hidden,false);
 });
+for(const processed of [false,true]){
+ for(const missing of [false,true]){
+  test(`Даты связанной встречи в карточке и ответе: processed=${processed}, ${missing?'нет дат':'даты календаря'}`,async()=>{
+   const instants={start:'2030-07-30T21:00:00Z',end:'2030-08-02T21:00:00Z'};
+   const h=await open({allDay:true,processed,instants,letterDates:{start:'2030-08-01',end:'2030-08-04'},
+    ...(missing?{allDayDates:null}:{})});
+   const {$,accept,results}=h;
+   const card=$('details').textContent.split('\n');
+   assert.equal($('proposeBox').hidden,true);
+   assert.equal($('proposeAllDayNote').hidden,false);
+   assert.ok(accept);
+   await accept.onclick();h.check(['meetReply',key,mailSource,'accept',undefined,undefined]);
+   assert.deepEqual(h.faults,[]);
+   assert.equal($('review').hidden,false,$('status').textContent);
+   for(const {start,end} of [results.meetMail.info,results.meetReply])assert.deepEqual({start,end},instants);
+   const intent=h.previews.get(results.meetReply.token);
+   assert.equal(intent.proposal,undefined);
+   assert.equal(results.meetReply.proposal,undefined);
+   assert.deepEqual(JSON.parse(intent.stamp).slice(7,9),[instants.start,instants.end]);
+   assert.equal(JSON.parse(intent.alias)[3],instants.start);
+   const line=missing?'— (весь день)':'2030-07-31 — 2030-08-02 (весь день)';
+   assert.deepEqual({card,preview:$('reviewText').textContent.split('\n')[3]},
+    {card:[...baseLines(line),attachmentLine],preview:line});
+  });
+ }
+}
 test('(б) В письме без allDay предупреждение добавляется после прежних строк',async()=>{
  unknownMailCard(await open());
 });
@@ -114,6 +148,7 @@ test('(г) Неизвестный allDay не блокирует предпро�
  assert.deepEqual(h.faults,[]);
  assert.equal($('review').hidden,false,$('status').textContent);
  assert.match($('reviewText').textContent,/^Предложу другое время: /m);
+ const reviewLine=$('reviewText').textContent.split('\n')[3];
  $('cancel').onclick();await $('send').onclick();check();
 
  // Если при повторном чтении уже есть связанная встреча на весь день, действует прежний барьер.
@@ -122,6 +157,7 @@ test('(г) Неизвестный allDay не блокирует предпро�
  assert.deepEqual(h.faults,['ProposeAllDay']);
  assert.equal($('review').hidden,true);
  await $('send').onclick();check();
+ assert.equal(reviewLine,timedLine);
 });
 test('(д) Сброс очищает карточку и отключает её старое действие',async()=>{
  const h=await open();

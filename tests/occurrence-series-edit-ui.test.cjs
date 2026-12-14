@@ -95,10 +95,10 @@ function updateFields(xml) {
     .map(([markup, uri, tag, value]) => ({markup, uri, tag, value}));
 }
 
-async function openPreview({conflict = false, mutateWire = source => source} = {}) {
+async function openPreview({conflict = false, mutateWire = source => source, attendees = roster, domains} = {}) {
   const transport = [], calls = [], failures = [], applied = [];
   const master = {id: 'series-parent', ck: 'parent-version-17', type: 'RecurringMaster',
-    subject: 'Совещание серии', location: 'Зал серии', attendees: {...roster},
+    subject: 'Совещание серии', location: 'Зал серии', attendees: {...attendees},
     start: at(firstDate, '09:00'), end: at(firstDate, '09:30')};
   const sibling = {...structuredClone(master), id: 'first-instance', ck: 'first-version', type: 'Occurrence',
     seriesId: master.id, original: master.start};
@@ -159,7 +159,10 @@ async function openPreview({conflict = false, mutateWire = source => source} = {
   let controller, view;
   // Фасад api.js: meetCall диспетчеризует методы; meetConfirm передаёт только токен.
   const api = {
-    async inspect() {calls.push(['inspect']); return {calendars: [{key, mail: owner}], writeWarning: ''};},
+    async inspect() {
+      calls.push(['inspect']);
+      return {calendars: [{key, mail: owner}], writeWarning: '', ...(domains && {cfg: {domains}})};
+    },
     async refresh(k) {calls.push(['refresh', k]);},
     async meetCall(method, ...args) {
       calls.push([method, ...structuredClone(args)]);
@@ -217,8 +220,15 @@ function checkPreview(h) {
   assert.match(review, /^Изменение только этого экземпляра серии\n/);
   assert.ok(review.includes(`Экземпляр: ${date} (номер 2 в серии)`));
   assert.ok(review.split('\n').includes(`Тема: ${master.subject}`));
+  assert.ok(review.split('\n').includes(`Часовой пояс компьютера: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`));
+  const zoneFormat = new Intl.DateTimeFormat('en-US', {timeZoneName: 'longOffset'});
+  function bound(value) {
+    const instant = new Date(value);
+    const zone = zoneFormat.formatToParts(instant).find(part => part.type === 'timeZoneName').value;
+    return `${instant.toLocaleString()} UTC${zone.slice(3) || '+00:00'}`;
+  }
   for (const [label, times] of [['Было', occurrence], ['Будет', change]]) {
-    assert.ok(review.split('\n').includes(`${label}: ${new Date(times.start).toLocaleString()} — ${new Date(times.end).toLocaleString()}`));
+    assert.ok(review.split('\n').includes(`${label}: ${bound(times.start)} — ${bound(times.end)}`));
   }
   assert.ok(review.split('\n').includes(`Письма: ${recipients.join(', ')}`));
   assert.ok(review.includes(`Состав мастера серии (справочно, не список рассылки): ${Object.values(master.attendees).join(', ')}`));
@@ -286,6 +296,24 @@ test('Организатор: один UpdateItem выбранного экзе�
   checkAddress(h);
   checkOnlyTime(h);
   checkApplied(h);
+});
+
+test('Перенос экземпляра: только внешние адресаты рассылки; «Назад» без отправки', async () => {
+  const h = await openPreview({
+    domains: ['dept.invalid'],
+    attendees: {...roster, OptionalAttendees: 'guest@outside.invalid', Resources: 'room@outside.invalid'},
+  });
+  checkPreview(h);
+  const lines = h.get('reviewText').textContent.split('\n');
+  assert.ok(lines.includes('Состав мастера серии (справочно, не список рассылки): required@dept.invalid, guest@outside.invalid, room@outside.invalid'));
+  await h.click('cancel');
+  assert.equal(h.get('review').hidden, true);
+  assert.equal(h.get('controls').hidden, false);
+  assert.deepEqual(h.calls.filter(([op]) => op === 'confirm'), []);
+  assert.deepEqual(h.writes(), []);
+  assert.deepEqual(lines.filter(line => /^Внешн/.test(line)), [
+    'Внешние адреса (вне доменов организации): guest@outside.invalid, room@outside.invalid',
+  ]);
 });
 
 test('Организатор: ErrorIrresolvableConflict виден, повторной записи нет', async () => {

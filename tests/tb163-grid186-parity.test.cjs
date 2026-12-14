@@ -226,7 +226,7 @@ test('Публичные методы и события всех четырёх 
   const schema=JSON.parse(readFileSync('xpi/schema.json','utf8')).find(ns=>ns.namespace==='ewsReader');
   const methods=schema.functions.map(({name})=>name).sort();
   const events=schema.events.map(({name})=>name).sort();
-  assert.equal(methods.length,38);
+  assert.equal(methods.length,40);
   assert.deepEqual(events,['onBindingsChanged']);
   for(const version of [...stable,...beta]){
     const h=boot(version),keys=Reflect.ownKeys(h.reader);

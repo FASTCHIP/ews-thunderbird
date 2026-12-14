@@ -6,9 +6,14 @@ const vm=require('node:vm');
 const {createHash}=require('node:crypto');
 
 // Задаём зону машины только для процесса теста; форматирование Date/Intl остаётся нативным.
-const previousTz=process.env.TZ;
-before(()=>{process.env.TZ='Europe/Moscow';});
-after(()=>{if(previousTz===undefined)delete process.env.TZ;else process.env.TZ=previousTz;});
+const resolvedZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+const previousTz=process.env.TZ,originalZone=resolvedZone();
+before(()=>{process.env.TZ='Europe/Moscow';assert.equal(resolvedZone(),'Europe/Moscow');});
+after(()=>{
+ process.env.TZ=previousTz??originalZone;
+ if(previousTz===undefined)delete process.env.TZ;
+ assert.equal(resolvedZone(),originalZone);
+});
 
 const key='binding-key',id='series-master',folder='calendar-1';
 const owner='owner@dept.invalid',guest='guest@dept.invalid';
@@ -43,7 +48,7 @@ function master(blocks){
  ])]));
 }
 
-function fixture(blocks,{dateLists='wire',omitLines=false}={}){
+function fixture(blocks,{dateLists='wire',omitLines=false,noZone=false}={}){
  const nodes=new Map();
  const element=()=>({value:'',textContent:'',hidden:true,dataset:{},addEventListener(){}});
  function $(name){if(!nodes.has(name))nodes.set(name,element());return nodes.get(name);}
@@ -79,6 +84,7 @@ function fixture(blocks,{dateLists='wire',omitLines=false}={}){
  let card;
  env.api={async orgInspect(...args){
   card=await ctl.orgInspect(...args);
+  if(noZone)vm.runInContext('Intl.DateTimeFormat.prototype.resolvedOptions=()=>({})',env);
   if(!omitLines)return card;
   const view={...card};
   delete view.exceptionLines;
@@ -97,7 +103,8 @@ function cardLines(summary,...dates){
  return ['Мастер серии — только чтение','Тема: Мастер серии','Организатор: owner@dept.invalid',
   '2030-06-30 20:00:00 — 2030-06-30 21:00:00 (Eastern Standard Time)',
   'Место: не указано','Повтор: интервал 1 дн.','Границы: с 2030-06-30; без даты окончания',
-  summary,...dates,'Известные адреса: guest@dept.invalid'];
+  summary,...(dates.length?['Даты исключений — часовой пояс компьютера: Europe/Moscow']:[]),
+  ...dates,'Известные адреса: guest@dept.invalid'];
 }
 const noon=day=>`2030-07-${day}T12:00:00Z`;
 const normalized=days=>days.map(day=>`2030-07-${day}T12:00:00.000Z`);
@@ -148,6 +155,20 @@ for(const [label,blocks] of [['пустые списки',[changedBlock([]),canc
   assert.deepEqual(lines,cardLines('Исключений нет'));
  });
 }
+
+test('без идентификатора зоны компьютера нет двоеточия и подстановки зоны серии',async()=>{
+ const h=fixture([changedBlock([modified(field('OriginalStart',start))])],{noZone:true});
+ const {lines}=await h.open();
+ const i=lines.indexOf('Изменённые экземпляры: 01.07.2030');
+ assert.equal(lines[i-1],'Даты исключений — часовой пояс компьютера');
+});
+
+test('есть счётчики, но без разобранных дат нет подписи часового пояса',async()=>{
+ const h=fixture([changedBlock([modified()]),cancelledBlock([deleted()])]);
+ const {card,lines}=await h.open();
+ assert.deepEqual(card.exceptionLines,[]);
+ assert.deepEqual(lines,cardLines('Исключения: изменённых: 1, удалённых: 1'));
+});
 
 for(const dateLists of ['omit','null']){
  test(`необязательные списки дат (${dateLists}) и отсутствие строк дат в представлении`,async()=>{

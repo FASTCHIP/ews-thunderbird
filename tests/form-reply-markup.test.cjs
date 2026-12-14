@@ -101,8 +101,8 @@ function hasLabel(node) {
 // Точные id из meetings.js, включая селекторы и все варианты динамических вызовов.
 const meetingHooks = `allDay body busy cancel categories commentNote controls details end event fromMail
   loadEvent location meetingEndDate meetingStartDate newForm occAudience occBox occCancelPreview occDate occEnd occMessage occPreview occStart
-  optional orgCancelBox orgDetail orgEvent orgPanel orgReason outAttachments outAttachList outAttachPick outAttachStatus owner pAllDay pAllDayHint pBody pBusy pCategories pEnd
-  pEndLabel pLocation pMessage pPreview pReminder pSensitivity pStart pStartLabel pSubject personalForm picker plannerPanel previewCreate
+  optional orgCancelBox orgDetail orgEvent orgPanel orgReason outAttachments outAttachList outAttachPick outAttachStatus owner pAllDay pAllDayHint pBody pBrowse pBrowseStatus pBusy pCandidate pCategories pDetail pList pOpen pEnd
+  pCount pCoverage pEndLabel pLocation pMessage pPreview pReminder pSearch pSensitivity pStart pStartLabel pSubject personalForm picker planDuration plannerPanel previewCreate
   proposeBox proposeAllDayNote proposeComment proposeEnd proposeOn proposeStart
   recCount recCountRow recDayOfMonth recDayOfMonthRow recDays recEndDate recEndDateRow recEndKind recInterval
   recMessage recOptions recPattern recSummary recurrenceBlock
@@ -111,7 +111,7 @@ const meetingHooks = `allDay body busy cancel categories commentNote controls de
   pRecMessage pRecOptions pRecPattern pRecSummary pRecurrenceBlock
   pRecMonday pRecTuesday pRecWednesday pRecThursday pRecFriday pRecSaturday pRecSunday
   refresh reminder replyAttachments replyAttachmentsStatus replyComment replyCommentRow
-  replyPanel required resources review reviewText send sensitivity start status subject switchConfirm
+  replyPanel required resources review reviewBody reviewBodyText reviewHeading reviewText send sensitivity start status subject switchConfirm
   switchNotice switchStay switchText tabNew tabOrg tabPersonal tabReply verbs writeWarning zone`.split(/\s+/);
 
 function readMeetingHooks(js) {
@@ -159,6 +159,52 @@ test('id уникальны во всём документе, точки при�
   const js = readFileSync('xpi/meetings.js', 'utf8');
   assert.deepEqual([...readMeetingHooks(js)].sort(), [...meetingHooks].sort());
   for (const id of meetingHooks) assert.ok(ids.has(id), `Нет точки привязки #${id}`);
+});
+
+test('заголовок подтверждения перед текстом и кнопками доступен для программного фокуса без автофокуса', () => {
+  assert.equal(identified.filter(node => node.attrs.get('id') === 'reviewHeading').length, 1);
+  const review = ids.get('review');
+  const [heading, description, body, actions] = review.children.filter(child => child.name);
+  assert.ok(heading === ids.get('reviewHeading') && !hidden(heading));
+  assert.equal(heading.name, 'h2');
+  assert.equal(text(heading), 'Проверьте перед отправкой');
+  assert.equal(heading.attrs.get('tabindex'), '-1');
+  assert.ok(!heading.attrs.has('autofocus'));
+  assert.ok(description === ids.get('reviewText') && body === ids.get('reviewBody'));
+  const send = ids.get('send');
+  assert.ok(send.parent === actions && ids.get('cancel').parent === actions);
+  assert.ok(!send.attrs.has('autofocus'));
+});
+
+test('полное описание изначально скрыто и свёрнуто между текстом подтверждения и кнопками', () => {
+  const review = ids.get('review');
+  const body = ids.get('reviewBody');
+  const content = ids.get('reviewBodyText');
+  assert.ok(review && body && content, 'Нет секции подтверждения или полного описания');
+  assert.equal(body.name, 'details');
+  assert.ok(body.attrs.has('hidden') && !body.attrs.has('open'));
+  const children = body.children.filter(child => typeof child !== 'string' || child.trim());
+  assert.equal(children.length, 2);
+  const [summary, region] = children;
+  assert.equal(summary.name, 'summary');
+  assert.ok(!hidden(summary));
+  assert.equal(text(summary), 'Описание целиком');
+  assert.ok(region === content && !hidden(content));
+  assert.equal(content.name, 'div');
+  assert.equal(content.children.length, 0);
+  assert.equal(content.attrs.get('tabindex'), '0');
+  assert.equal(content.attrs.get('role'), 'region');
+  assert.equal(content.attrs.get('aria-label'), 'Полное описание');
+
+  const elements = review.children.filter(child => child.name);
+  const index = elements.indexOf(body);
+  assert.ok(index > 0 && elements[index - 1].attrs.get('id') === 'reviewText');
+  const row = elements[index + 1];
+  assert.ok(row?.name === 'div' && tokens(row.attrs.get('class')).includes('row'));
+  for (const id of ['send', 'cancel']) {
+    const button = ids.get(id);
+    assert.ok(button?.name === 'button' && button.parent === row, `Нет кнопки #${id} после описания`);
+  }
 });
 
 test('у каждого элемента управления в обеих секциях есть имя без placeholder', () => {
@@ -292,6 +338,36 @@ test('действия приглашения и время личного со�
   const fields = ['pStart', 'pEnd', 'pAllDay'].map(id => ids.get(id));
   const time = nodes.find(node => within(node, personal) && node.attrs.get('role') === 'group' && fields.every(field => within(field, node)));
   assert.ok(time && ariaName(time), 'Нет именованной группы даты и времени личного события');
+});
+
+test('поиск по теме в загруженном кэше и отдельный счётчик вне форм', () => {
+  const panel = ids.get('pBrowse'), search = ids.get('pSearch'), count = ids.get('pCount');
+  for (const node of [search, count]) {
+    assert.ok(within(node, panel) && !hidden(node));
+    assert.ok(!nodes.some(form => form.name === 'form' && within(node, form)));
+  }
+  assert.equal(search.name, 'input');
+  assert.equal(search.attrs.get('type'), 'search');
+  assert.equal(search.attrs.get('autocomplete'), 'off');
+  assert.equal(search.attrs.get('aria-controls'), 'pCandidate');
+  assert.ok(search.attrs.has('disabled') && !search.attrs.has('autofocus') && !search.attrs.has('form'));
+  assert.ok(labels.some(label => within(label, panel) && !hidden(label) && label.attrs.get('for') === 'pSearch' && /тем/iu.test(text(label))));
+  const hint = ids.get(search.attrs.get('aria-describedby'));
+  assert.ok(within(hint, panel) && !hidden(hint));
+  assert.match(text(hint), /только.*загруж.*кэш.*Esc.*очист/iu);
+  assert.equal(count.attrs.get('role'), 'status');
+  assert.equal(text(count), '');
+  assert.deepEqual(nodes.filter(n => within(n, panel) && n.name === 'button').map(n => n.attrs.get('id')), ['pList', 'pOpen']);
+});
+
+test('период копии — отдельный видимый статус рядом со счётчиком вне форм', () => {
+  const coverage = ids.get('pCoverage'), count = ids.get('pCount');
+  assert.ok(within(coverage, ids.get('pBrowse')) && !hidden(coverage));
+  assert.ok(!nodes.some(form => form.name === 'form' && within(coverage, form)));
+  const siblings = count.parent.children.filter(node => node.name);
+  assert.ok(siblings[siblings.indexOf(count) + 1] === coverage);
+  assert.equal(coverage.attrs.get('role'), 'status');
+  assert.equal(text(coverage), '');
 });
 
 test('сведения о приглашении и сообщение личного события — вежливые статусы', () => {

@@ -47,7 +47,7 @@ function fixture(over={}){
  const el=()=>({value:'',textContent:'',hidden:true,open:false,dataset:{},children:[],append(n){this.children.push(n);},replaceChildren(){this.children=[];},addEventListener(){},setAttribute(name,value){(this.attrs??=new Map()).set(String(name),String(value));},getAttribute(name){return this.attrs?.get(String(name))??null;},removeAttribute(name){this.attrs?.delete(String(name));}});
  function $(id){if(!nodes.has(id)){const n=el();if(id==='orgRoster')n.tBodies=[el()];nodes.set(id,n);}return nodes.get(id);}
  let roster=null,planner=null;
- const env=vm.createContext({Intl,URL,$,document:{createElement:el},work:fn=>fn(),dates:()=> 'Время одиночной встречи',formatLocal:d=>d.toISOString(),
+ const env=vm.createContext({Intl,URL,$,document:{createElement:el},work:fn=>fn(),timedInvitationRange:()=> 'Время одиночной встречи',formatLocal:d=>d.toISOString(),
   RosterUI:{clear:()=>{roster=null;},start:d=>{roster=d;},draft:()=>null},PlannerUI:{setEdit:d=>{planner=d;},guard:()=>null}});
  for(const name of ['zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller','organizer-controller','occurrence-controller','organizer-ui'])
   vm.runInContext(fs.readFileSync(`xpi/${name}.js`,'utf8'),env,{filename:`${name}.js`});

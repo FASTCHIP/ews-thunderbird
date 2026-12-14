@@ -154,12 +154,100 @@ test('Последняя проверка и Последняя публикац
   assert.deepEqual(times(),['Последняя проверка: 2 мин назад','Последняя публикация: только что']);
 });
 
+const from=new Date(2026,11,10,12).getTime(),to=new Date(2026,11,20,12).getTime();
+const full={from,to,covered:[{from,to}],complete:true,calls:1};
+function zone(ms){
+  const offset=new Date(ms).toTimeString().match(/GMT([+-]\d{2})(\d{2})/);
+  return `UTC${offset[1]}:${offset[2]}`;
+}
+
+test('unchanged: полночь нового года, интервал и разрыв в 1 мс, повторная отрисовка',async()=>{
+  const midnight=new Date(2027,0,1).getTime(),from=midnight-1,to=midnight+9;
+  const covered=[{from,to:midnight},{from:midnight+1,to}];
+  const h=await boot(async()=>result('unchanged'),{last:now,count:2,coverage:{from,to,covered,complete:false,calls:2}});
+  const start=`31.12.2026 23:59:59.999 ${zone(from)}`,end=`01.01.2027 00:00:00.009 ${zone(to)}`;
+  const check=(status,fraction)=>assert.equal(h.status.textContent,
+    `${status} · Последняя проверка: ещё не проверялось · Последняя публикация: только что · покрытие по датам: с ${start} до ${end} (не включая), загружено частично (запросов: 2)`+
+    ` · Период не загружен полностью; загруженные интервалы: с ${start} до 01.01.2027 00:00:00 ${zone(midnight)} (не включая); `+
+    `с 01.01.2027 00:00:00.${fraction} ${zone(midnight+1)} до ${end} (не включая) · событий: 2`);
+  check(synced,'001');
+  await h.click();check(unchanged,'001');
+  assert.equal(h.notice.textContent,neutral);
+  covered[1].from=midnight+2;
+  await h.tick();check(unchanged,'002');
+  assert.equal(h.notice.textContent,neutral);
+});
+const noon=day=>`${day}.12.2026 12:00:00 ${zone(new Date(2026,11,day,12))}`;
+const windowText=`покрытие по датам: с ${noon(10)} до ${noon(20)} (не включая)`;
+const empty={last:now-60000,count:0,coverage:full};
+const falseClaims=/загружено полностью|Нет событий/;
+for(const [status,covered,expected] of [
+  ['Копия неполная: пропущено 2 событий',full.covered,/загружено частично/],
+  ['Последняя копия',[],/полнота не подтверждена/],
+  ['Последняя копия',full.covered,/полнота не подтверждена/],
+  ['Нет сети — показана последняя копия',full.covered,/полнота не подтверждена/],
+])test(`${status}, интервалов: ${covered.length} — нет подтверждения полноты`,async()=>{
+  const h=await boot(async()=>result('unchanged'),empty);
+  Object.assign(h.calendar,{status,coverage:{...full,covered}});await h.tick();
+  const check=()=>{
+    assert.doesNotMatch(h.status.textContent,falseClaims);
+    assert.equal(h.status.textContent.split(' · ')[0],status);
+    assert.ok(h.status.textContent.includes(windowText+', '));
+    assert.match(h.status.textContent,expected);
+  };
+  check();await h.click();check();
+  assert.equal(h.notice.textContent,neutral);
+});
+
+test('unchanged: флаг complete не заменяет публикацию и проверку интервалов',async()=>{
+  const h=await boot(async()=>result('unchanged'),empty);
+  for(const last of [0,-1,now+1,now-0.5,NaN,String(now),undefined]){
+    h.calendar.last=last;await h.click();
+    assert.equal(h.status.textContent.split(' · ')[0],unchanged);
+    assert.doesNotMatch(h.status.textContent,falseClaims);
+  }
+  h.calendar.last=now;
+  for(const fields of [{complete:1},{covered:[]},{covered:[{from,to:now},{from:now+1,to}]},
+    {covered:[{from,to:now},{from:now,to}]},{covered:[{from,to},,]},{skipped:1},{skippedCount:1}]){
+    h.calendar.coverage={...full,...fields};await h.click();
+    assert.doesNotMatch(h.status.textContent,falseClaims);
+    assert.ok(h.status.textContent.includes(windowText+', '));
+  }
+  h.calendar.coverage={...full,covered:Array(4096).fill({from:from-1,to:to+1})};await h.click();
+  assert.match(h.status.textContent,/загружено полностью · Нет событий$/);
+});
+
+test('давность публикации: ровно 30 дней и на миллисекунду больше при свежей проверке',async()=>{
+  const h=await boot(async()=>result('unchanged'),{...empty,last:now-30*86400000,lastCheckedAt:now});
+  await h.click();
+  assert.match(h.status.textContent,/загружено полностью · Нет событий$/);
+  h.calendar.last--;await h.click();
+  assert.doesNotMatch(h.status.textContent,falseClaims);
+  assert.match(h.status.textContent,/Последняя проверка: только что · Последняя публикация: 30 дн назад/);
+  assert.match(h.status.textContent,/Копия устарела/);
+  assert.match(h.status.textContent,/полнота не подтверждена/);
+});
+
+test('признаки пропусков исключают полноту, причина и число событий сохраняются',async()=>{
+  const h=await boot(async()=>result('unchanged'),empty);
+  for(const key of ['reason','partialReason','skipped','skippedCount','needsFullSync']){
+    h.calendar[key]=1;await h.tick();
+    assert.doesNotMatch(h.status.textContent,falseClaims,key);
+    delete h.calendar[key];
+  }
+  Object.assign(h.calendar,{reason:'UnknownTimeZone',count:3,status:'Копия неполная: пропущено 2 событий'});
+  await h.click();
+  assert.match(h.status.textContent,/^Копия неполная: пропущено 2 событий · Причина: в событиях календаря неизвестный часовой пояс\./);
+  assert.match(h.status.textContent,/загружено частично .* · событий: 3$/);
+  assert.doesNotMatch(h.status.textContent,falseClaims);
+});
+
 test('ноль строк означает «Нет событий» только при полном покрытии',async()=>{
   const day=n=>new Date(2026,11,n,12).getTime();
   const from=day(10),to=day(20),last=now-2*3600000;
   const h=await boot(async()=>result('unchanged'),{last,lastCheckedAt:0,count:0,refreshInterval:15,coverage:{from,to,covered:[{from,to}],complete:true,calls:1}});
   const check=' · Последняя проверка: ещё не проверялось';
-  const tail=check+' · Последняя публикация: 2 ч назад · покрытие по датам: 10.12.2026 — 20.12.2026, загружено полностью · окно синхронизации: 15 мин · Нет событий';
+  const tail=check+` · Последняя публикация: 2 ч назад · ${windowText}, загружено полностью · окно синхронизации: 15 мин · Нет событий`;
   assert.equal(h.status.textContent,synced+tail);
   await h.click();
   assert.equal(h.status.textContent,unchanged+tail);
@@ -167,7 +255,7 @@ test('ноль строк означает «Нет событий» тольк�
   h.calendar.last=now;
   h.calendar.coverage={from,to,covered:[{from,to:day(12)},{from:day(17),to}],complete:false,calls:5};
   await h.tick();
-  assert.equal(h.status.textContent,synced+check+' · Последняя публикация: только что · покрытие по датам: 10.12.2026 — 20.12.2026, загружено частично (2 из 5 запросов) · Период не загружен полностью; загруженные интервалы: 10.12.2026 — 12.12.2026; 17.12.2026 — 20.12.2026 · окно синхронизации: 15 мин');
+  assert.equal(h.status.textContent,synced+check+` · Последняя публикация: только что · ${windowText}, загружено частично (запросов: 5) · Период не загружен полностью; загруженные интервалы: с ${noon(10)} до ${noon(12)} (не включая); с ${noon(17)} до ${noon(20)} (не включая) · окно синхронизации: 15 мин`);
   assert.equal(h.notice.textContent,'');
   h.calendar.coverage=null;await h.tick();
   assert.equal(h.status.textContent,synced+check+' · Последняя публикация: только что · покрытие по датам: неизвестно (период не загружался) · окно синхронизации: 15 мин');

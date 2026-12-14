@@ -96,7 +96,7 @@ function setup({legacy=false,code='0',ready=true,canChange=true,planner=source}=
  };
  const document={body,get activeElement(){return active;},createElement:tag=>new Element(tag)};
  const tell=text=>{$('status').textContent=text;};
- const ctx=vm.createContext({$,document,Date:FixedDate,Event,formatLocal,tell,dates:()=>'',addresses:s=>s?s.split(','):[],
+ const ctx=vm.createContext({$,document,Date:FixedDate,Event,formatLocal,tell,timedInvitationRange:()=>'',addresses:s=>s?s.split(','):[],
   get busy(){return busy;},async work(fn){
    if(busy)return;
    busy=true;tell('');for(const button of body.querySelectorAll('button'))button.disabled=true;

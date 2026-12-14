@@ -31,9 +31,9 @@ function el(tag,id=''){
   fire(name){listeners.get(name)?.();return this['on'+name]?.();}};
 }
 const walk=node=>[node,...node.children.flatMap(walk)];
-async function harness({writeWarning='',preview=()=>view,detail=card}={}){
- const root=el('main'),calls=[];
- for(const name of ['owner','status','writeWarning','orgEvent','orgPending','orgLoad','orgAbout','orgDetail',
+async function harness({writeWarning='',preview=()=>view,detail=card,confirm}={}){
+ const root=el('main'),calls=[],notes=[];
+ for(const name of ['owner','status','writeWarning','orgEvent','orgPending','orgLoad','orgRefresh','orgAbout','orgDetail',
   'orgRoster','orgWarning','orgEdit','orgCancelBox','orgChange','orgCancel','orgReason','occBox','occDate',
   'occPreview','occCancelPreview','orgMasterEdit','orgMasterSubject','orgMasterLocation','orgMasterAudience',
   'orgMasterPreviewBtn','orgMasterClearLocationBtn','orgMasterMessage','orgMasterConfirmBtn','orgMasterConfirmMessage']){
@@ -49,19 +49,104 @@ async function harness({writeWarning='',preview=()=>view,detail=card}={}){
   orgMasterPreview:()=>({token,old:values,values,audience:'SendToNone'}),
   orgList:()=>({items:[],pending:[{id:'pending-id',kind:'masterChange'}]}),occPending:()=>[],
   orgRecover:()=>({verified:true})};
+ if(confirm)methods.orgMasterConfirm=confirm;
  const api=Object.fromEntries(Object.entries(methods).map(([name,fn])=>[name,async(...args)=>{
   calls.push([name,...structuredClone(args)]);return fn(...args);
  }]));
  const ctx=vm.createContext({$,api,document:{createElement:tag=>el(tag)},work:fn=>fn(),tell:()=>{},
-  RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){}},dates:()=>'',formatLocal:d=>d.toISOString()});
+  externalNote(...args){notes.push(structuredClone(args));return '\nВнешние получатели';},
+  RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){}},timedInvitationRange:()=>'',formatLocal:d=>d.toISOString()});
  vm.runInContext(source,ctx,{filename:'xpi/organizer-ui.js'});
  const ui=ctx.OrganizerUI;ui.bind();await ui.list();await $('orgLoad').onclick();
  const panel=$('orgMasterRoster'),find=(tag)=>walk(panel).filter(n=>n.tag===tag);
  const button=$('orgMasterRosterPreviewBtn'),notify=$('orgMasterRosterNotifyAll');
  calls.length=0;
- return {$,ui,calls,panel,find,button,notify,click:()=>button.onclick()};
+ return {$,ui,calls,notes,panel,find,button,notify,click:()=>button.onclick(),ctx};
 }
 const lists=panel=>walk(panel).filter(n=>n.tag==='ul').map(n=>n.children.map(item=>item.textContent));
+
+test('Без диалога повторное открытие не теряет правку состава серии',async()=>{
+ const h=await harness(),field=h.find('textarea')[0];
+ field.value=eve;field.fire('input');
+ await h.$('orgLoad').onclick();
+ assert.equal(h.find('textarea')[0].value,eve);
+ assert.deepEqual(h.calls,[]);
+});
+
+test('Каждая роль сравнивается без нормализации, возврат исходных строк и флажка разрешает открытие',async()=>{
+ const h=await harness({detail:{...card,roster:{...card.roster,addresses:[anna,eve,ben,room],required:[anna,eve]}}});
+ assert.equal(h.find('textarea')[0].value,`${anna}\n${eve}`);
+ assert.equal(h.ui.unsavedEdit(),null);
+ for(const field of h.find('textarea')){
+  const original=field.value;
+  for(const raw of ['',original+' ']){
+   field.value=raw;field.fire('input');
+   assert.match(h.ui.unsavedEdit(),/^series:\d+$/);
+   h.$('orgEvent').value='single';await h.$('orgEvent').onchange();
+   assert.equal(h.$('orgEvent').value,occurrence);assert.equal(field.value,raw);
+  }
+  field.value=original;field.fire('input');assert.equal(h.ui.unsavedEdit(),null);
+ }
+ h.notify.checked=true;h.notify.fire('change');assert.match(h.ui.unsavedEdit(),/^series:\d+$/);
+ await h.$('orgRefresh').onclick();await walk(h.$('orgPending')).find(n=>n.tag==='button').onclick();
+ assert.equal(h.notify.checked,true);assert.deepEqual(h.calls,[]);
+ h.notify.checked=false;h.notify.fire('change');assert.equal(h.ui.unsavedEdit(),null);
+ await h.$('orgLoad').onclick();assert.deepEqual(h.calls,[['orgInspect',key,occurrence]]);
+});
+
+test('При изменённой теме правка с возвратом и новый предпросмотр меняют ревизию; переход отзывает токен',async()=>{
+ const h=await harness({confirm:()=>({verified:true})}),field=h.find('textarea')[1];
+ h.$('orgMasterSubject').value='Другая тема';const first=h.ui.unsavedEdit();
+ field.value='';field.fire('input');field.value=ben;field.fire('input');
+ const reverted=h.ui.unsavedEdit();assert.notEqual(reverted,first);
+ field.value=eve;const mixed=h.ui.unsavedEdit();assert.notEqual(mixed,reverted);
+ await h.click();assert.notEqual(h.ui.unsavedEdit(),mixed);
+ const confirm=h.$('orgMasterRosterConfirmBtn');assert.equal(confirm.disabled,false);
+ await h.$('orgLoad').onclick();await confirm.onclick();
+ assert.equal(confirm.hidden,true);assert.equal(h.$('orgMasterRosterResult').hidden,true);
+ assert.equal(field.value,eve);assert.equal(h.$('orgMasterSubject').value,'Другая тема');
+ assert.deepEqual(h.calls.map(([name])=>name),['orgMasterRosterPreview']);
+});
+
+test('При откате строки или ящика занятый редактор не принимает поздний предпросмотр',async()=>{
+ for(const name of ['orgEvent','owner']){
+  let resolve;
+  const h=await harness({preview:()=>new Promise(yes=>{resolve=yes;})});
+  h.notify.checked=true;h.notify.fire('change');const request=h.click();
+  h.ctx.busy=true;h.ctx.bound=key+'|manage';
+  const select=h.$(name);select.value='other';await select.fire('change');
+  if(name==='owner')select.value=key;
+  assert.equal(h.$('orgEvent').value,occurrence);
+  resolve(view);await request;h.ctx.busy=false;
+  assert.equal(h.$('orgMasterRosterResult').hidden,true);assert.equal(h.notify.checked,true);
+  assert.match(h.ui.unsavedEdit(),/^series:/);
+ }
+});
+
+test('Откат выбора не отменяет подтверждение состава и последующее чтение мастера',async()=>{
+ const confirmation=Promise.withResolvers(),refresh=Promise.withResolvers(),started=Promise.withResolvers();
+ const h=await harness({confirm:()=>confirmation.promise});
+ h.ctx.api.orgInspect=(...args)=>{started.resolve(args);return refresh.promise;};
+ h.find('textarea')[0].value=eve;await h.click();
+ const pending=h.$('orgMasterRosterConfirmBtn').onclick();h.ctx.busy=true;
+ h.$('orgEvent').value='single';await h.$('orgEvent').onchange();
+ assert.equal(h.$('orgEvent').value,occurrence);
+ confirmation.resolve({verified:true});assert.deepEqual(await started.promise,[key,id]);
+ await h.$('orgLoad').onclick();
+ refresh.resolve({...card,roster:{...card.roster,required:[eve]}});await pending;
+ assert.match(h.$('orgMasterRosterMessage').textContent,/Карточка обновлена/u);
+ assert.equal(h.find('textarea')[0].value,eve);assert.equal(h.ui.unsavedEdit(),null);
+});
+
+test('Без прав и в режиме чтения недоступный состав не препятствует открытию',async()=>{
+ for(const options of [{detail:{...card,canChange:false}},{writeWarning:warning},
+  {preview:()=>{throw Error('BETA_READONLY');}}]){
+  const h=await harness(options);h.find('textarea')[2].value='';h.notify.checked=true;
+  if(options.preview)await h.click();
+  assert.equal(h.button.disabled,true);assert.equal(h.ui.unsavedEdit(),null);
+  await h.$('orgLoad').onclick();assert.deepEqual(h.calls.at(-1),['orgInspect',key,occurrence]);
+ }
+});
 
 test('Карточка мастера подписывает роли и показывает отдельные списки предпросмотра без отправки',async()=>{
  const h=await harness();
@@ -96,6 +181,29 @@ test('Из старой карточки адрес без известной р
  assert.deepEqual(h.calls,[['orgMasterRosterPreview',key,id,stamp,
   {members:{required:[anna,eve],optional:[ben],resources:[room]},notifyAll:false}]]);
  assert.deepEqual(lists(h.$('orgMasterRosterResult')).slice(0,4),[[eve],['—'],['—'],[anna,ben,room]]);
+});
+
+for(const [audience,recipients] of [
+ [{...view.audience,updates:[ben]},[eve,anna,ben]],
+ [{mode:'SendToChangedAndSaveCopy',added:[eve],removed:[anna],updates:[],silent:[ben],moved:[]},[eve,anna]]
+])test(`Сводка внешних получателей учитывает только уведомления серии: ${audience.mode}`,async()=>{
+ const h=await harness({preview:()=>({...view,audience,recipients:[room,ben]})});
+ h.notify.checked=audience.mode==='SendToAllAndSaveCopy';await h.click();
+ assert.deepEqual(h.notes,[[{recipients}]]);
+ const section=h.$('orgMasterRosterAudience');
+ assert.deepEqual(section.children.slice(-2).map(n=>n.tag),['ul','p']);
+ assert.deepEqual(section.children.filter(n=>n.textContent==='Внешние получатели'),[section.children.at(-1)]);
+});
+
+test('Неполный предпросмотр состава серии не даёт сводки и подтверждения',async()=>{
+ const h=await harness({preview:()=>({...view,audience:{...view.audience,silent:undefined}}),confirm:()=>({verified:true})});
+ await h.click();
+ assert.match(h.$('orgMasterRosterMessage').textContent,/полный предпросмотр/u);
+ assert.deepEqual(h.notes,[]);
+ assert.equal(h.$('orgMasterRosterResult').hidden,true);
+ const confirm=h.$('orgMasterRosterConfirmBtn');
+ assert.equal(confirm.hidden,true);await confirm.onclick();
+ assert.deepEqual(h.calls.map(([name])=>name),['orgMasterRosterPreview']);
 });
 
 test('TB163: есть понятная причина, прямой вызов кнопки не вызывает API',async()=>{
@@ -159,7 +267,15 @@ test('Сохранены отдельные кнопки темы и места,
  await h.$('orgMasterPreviewBtn').onclick();
  assert.deepEqual(h.calls,[['orgMasterPreview',key,id,stamp,{audience:'SendToNone',subject:'Новая тема'}]]);
  assert.equal(h.$('orgMasterConfirmBtn').hidden,false);
+ // Без диалога meetings.js смена строки не должна молча сбросить правки мастера.
+ h.$('orgEvent').value='single';await h.$('orgEvent').onchange();
+ assert.equal(h.$('orgEvent').value,occurrence);assert.equal(h.panel.hidden,false);
+ assert.equal(h.$('orgMasterConfirmBtn').hidden,true);
+ assert.equal(h.$('orgMasterSubject').value,'Новая тема');assert.equal(h.$('orgMasterAudience').value,'SendToNone');
+ assert.equal(h.calls.length,1);
+ for(const field of ['orgMasterSubject','orgMasterAudience']){h.$(field).value='';h.$(field).fire('input');}
  h.$('orgEvent').value='single';await h.$('orgEvent').onchange();await h.$('orgLoad').onclick();
+ assert.deepEqual(h.calls.slice(1),[['orgInspect',key,'single']]);
  assert.equal(h.panel.hidden,true);assert.equal(h.$('orgCancelBox').hidden,false);
  const recovery=walk(h.$('orgPending')).find(n=>n.tag==='button');
  assert.match(recovery.textContent,/без повторной отправки/u);

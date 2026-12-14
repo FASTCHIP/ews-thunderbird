@@ -115,7 +115,8 @@ function harness({page=meetings,org=organizerUI,hash='',isolated=false,missingSt
  };}});
  if(isolated){
   // run проверяет наличие #status до запуска; в проверке say узел исчезает за время await orgPreview.
-  Object.assign(ctx,{$,api,work:fn=>fn(),dates:()=> 'Время встречи',formatLocal:d=>d.toISOString()});
+  Object.assign(ctx,{$,api,work:fn=>fn(),timedInvitationRange:()=> 'Время встречи',formatLocal:d=>d.toISOString(),
+   zoneName:()=> 'UTC',localInstant:d=>d.toISOString(),externalNote:()=> '\nВнешние адреса: статус неизвестен.'});
   if(!missingTell)ctx.tell=text=>{tells.push(text);$('status').textContent=text;};
   $('owner').value=key;$('orgEvent').value=orgId;
  }else{
@@ -124,7 +125,11 @@ function harness({page=meetings,org=organizerUI,hash='',isolated=false,missingSt
   }}};
  }
  org.runInContext(ctx);
- if(isolated){ctx.review=v=>ctx.OrganizerUI.review(v);ctx.OrganizerUI.bind();}
+ if(isolated){
+  Object.assign(ctx,{reviewGeneration:0,pending:null,busy:false});
+  ctx.review=v=>{ctx.pending=v;ctx.OrganizerUI.review(v);};
+  ctx.OrganizerUI.bind();
+ }
  else page.runInContext(ctx);
  return {$,ctx,calls,transport,saves,submits,faults,runtime,tells,card:()=>card,
   writes:()=>transport.filter(op=>!['GetItem','GetFolder','FindItem'].includes(op))};
@@ -202,9 +207,16 @@ test('Письмо без связанной записи: предложени�
 
 const draft={reason:'Конфликт расписания'};
 function previewCall(h){return ['orgPreview',key,orgId,h.card().stamp,'cancel',draft,{}];}
+function summaryBound(value){
+ const d=new Date(value),parts=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'}).formatToParts(d);
+ const offset=parts.find(part=>part.type==='timeZoneName').value;
+ return `${d.toLocaleString()} ${offset==='GMT'?'UTC+00:00':offset.replace(/^GMT/,'UTC')}`;
+}
 function summary(){return [cancellationNotice,'Отмена встречи для всех участников',`Ящик организатора: ${owner}`,
- `Тема: ${subject}`,`${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()}`,
- `Причина: ${draft.reason}`,`Получатели: ${guest}`].join('\n');}
+ `Тема: ${subject}`,`Часовой пояс компьютера: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+ `${summaryBound(start)} — ${summaryBound(end)}`,
+ `Причина: ${draft.reason}`,`Получатели: ${guest}`,
+ 'Внешние адреса: статус неизвестен (список доменов организации не задан).'].join('\n');}
 async function openOrganizer(h){
  const {$}=h;$('orgEvent').value=orgId;await $('orgLoad').onclick();take(h.calls,['orgInspect',key,orgId]);
  assert.equal(h.card().canCancel,true);assert.equal($('orgCancelBox').hidden,false);$('orgCancelBox').open=true;

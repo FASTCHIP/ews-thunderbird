@@ -201,6 +201,18 @@ li span {
   min-inline-size: 0;
 }
 
+#pDetail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#reviewBodyText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: min(20rem, 40vh);
+  overflow: auto;
+}
+
 #reviewText,
 #details,
 #status,

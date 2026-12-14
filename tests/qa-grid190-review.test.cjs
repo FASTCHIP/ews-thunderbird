@@ -231,11 +231,11 @@ async function checkPreview(ui) {
  const summary = h.$('reviewText').textContent;
  const announced = `${noSend}\n${summary}`;
  assert.match(summary, /^Отмена встречи для всех участников\n/);
- assert.deepEqual(h.focus, [{id: 'review', hidden: false, tabindex: '-1', status: announced}]);
+ assert.deepEqual(h.focus, [{id: 'reviewHeading', hidden: false, tabindex: '-1', status: announced}]);
  assert.deepEqual(h.announcements(), [['status', announced]]);
  const updates = h.updates.length;
  await h.$('orgCancel').onclick();
- assert.deepEqual(focusIds(h), ['review']);
+ assert.deepEqual(focusIds(h), ['reviewHeading']);
  assert.equal(h.updates.length, updates);
  assert.deepEqual(h.announcements(), [['status', announced]]);
  assert.deepEqual(h.calls, previewLog(h));
@@ -243,14 +243,14 @@ async function checkPreview(ui) {
  return h;
 }
 
-test('Предпросмотр отмены: один фокус на области и одна публикация статуса, повтор ничего не меняет', () => checkPreview());
+test('Предпросмотр отмены: один фокус на заголовке и одна публикация статуса, повтор ничего не меняет', () => checkPreview());
 
 test('Назад делегирует ровно один раз; только явная отправка вызывает orgSubmit и SOAP CreateItem', async () => {
  const h = await checkPreview(), {$} = h;
  const back = $('cancel'), event = {type: 'click'};
  await back.onclick(event);
  assert.deepEqual(h.backCalls, [[back, event]]);
- assert.deepEqual(focusIds(h), ['review', 'orgCancel']);
+ assert.deepEqual(focusIds(h), ['reviewHeading', 'orgCancel']);
  assert.equal(h.focus[1].status, 'Ничего не отправлено.');
  assert.equal($('status').textContent, 'Ничего не отправлено.');
  assert.equal($('controls').hidden, false);
@@ -290,7 +290,7 @@ const guards = {
 for (const [label, apply] of Object.entries(guards)) test(`Назад без фокуса: ${label}`, async () => {
  const h = await page(); await openReview(h); apply(h);
  await h.$('cancel').onclick();
- assert.deepEqual(focusIds(h), ['review']);
+ assert.deepEqual(focusIds(h), ['reviewHeading']);
  assert.equal(h.backCalls.length, 1);
  assert.equal(h.pending(), null);
  assert.equal(h.$('review').hidden, true);
@@ -311,11 +311,11 @@ test('reset() без #review безопасен для OrganizerUI', async () =>
  const h = await page(); await openReview(h);
  h.$('review').remove();
  assert.doesNotThrow(() => h.ctx.OrganizerUI.reset());
- assert.deepEqual(focusIds(h), ['review']);
+ assert.deepEqual(focusIds(h), ['reviewHeading']);
  assert.deepEqual(h.calls, previewLog(h));
 });
 
-test('Дефект: прежний обработчик «Назад» должен пережить отсутствие #review', {todo: 'meetings.js: resetReview() разыменовывает null'}, async () => {
+test('Обработчик «Назад» работает и без #review', async () => {
  const h = await page();
  const back = h.$('cancel'); h.$('review').remove();
  assert.doesNotThrow(() => back.onclick());
@@ -325,12 +325,21 @@ for (const via of ['tab', 'owner', 'reset']) test(`${via}: без перенос
  const h = await page(), {$} = h;
  await openReview(h);
  // Навигационные обработчики вызываются напрямую: пока открыт review, контролы скрыты/заблокированы.
- if (via === 'tab') { await $('tabPersonal').onclick(); assert.equal($('personalForm').hidden, false); }
- if (via === 'owner') { $('owner').value = other; await $('owner').onchange(); assert.equal($('owner').value, other); }
+ if (via === 'tab') await $('tabPersonal').onclick();
+ if (via === 'owner') { $('owner').value = other; await $('owner').onchange(); }
+ if (via !== 'reset') {
+  assert.equal($('review').hidden, true); assert.equal(h.pending(), null);
+  assert.deepEqual(focusIds(h), ['reviewHeading']); assert.deepEqual(h.calls, previewLog(h));
+  assert.equal($('owner').value, owner); assert.equal($('orgReason').value, reason);
+  assert.equal($('switchNotice').hidden, false); await $('switchConfirm').onclick();
+  assert.equal($('switchNotice').hidden, true); assert.equal($('orgReason').value, '');
+  if (via === 'tab') assert.equal($('personalForm').hidden, false);
+  if (via === 'owner') assert.equal($('owner').value, other);
+ }
  if (via === 'reset') h.ctx.OrganizerUI.reset();
  assert.equal($('review').hidden, true); assert.equal(h.pending(), null);
  await $('send').onclick();
- assert.deepEqual(focusIds(h), ['review']);
+ assert.deepEqual(focusIds(h), ['reviewHeading']);
  assert.deepEqual(h.backCalls, []);
  assert.deepEqual(h.calls, [...previewLog(h), ...(via === 'owner' ? [['inspect'], ['inspect'], ['orgList', other], ['occPending', other]] : [])]);
  assert.deepEqual(ops(h), [...reads, ...reads]);
@@ -358,9 +367,10 @@ async function latePreview(change) {
 for (const changed of ['owner', 'generation', 'both']) test(`Поздний ответ: ${changed} блокирует фокус`, async () => {
  const h = await latePreview(async ({$, ctx}) => {
   if (changed === 'owner') {
-   // work(busy) не позволяет сменить bound; изменяем только значение селекта.
+   // Во время work(busy) откатывается селектор, но ответ до переключения всё равно устарел.
    assert.equal($('owner').disabled, true); $('owner').value = other;
    await $('owner').onchange();
+   assert.equal($('owner').value, owner); assert.equal($('orgReason').value, reason);
    assert.equal(vm.runInContext('bound', ctx), `${owner}|manage`);
   } else if (changed === 'generation') {
    ctx.OrganizerUI.reset(); assert.equal($('owner').value, owner);
@@ -375,7 +385,7 @@ for (const changed of ['owner', 'generation', 'both']) test(`Поздний от
  assert.deepEqual(ops(h), [...reads, ...reads]);
 });
 
-test('Дефект: поздний ответ не должен повторно открывать подтверждение старого ящика', {todo: 'prepare() публикует review до проверки поколения/ящика'}, async () => {
+test('Поздний ответ не должен повторно открывать подтверждение старого ящика', async () => {
  const h = await latePreview(({ctx}) => ctx.switchTo(other, 'manage', true));
  assert.deepEqual([h.$('review').hidden, h.pending(), h.announcements().length], [true, null, 0]);
 });
@@ -461,7 +471,7 @@ function rejection(message, actual, expected) {
  };
 }
 test('Отрицательный контроль фокуса: 0 вместо 1', async () => {
- const ui = replaceOnce(organizer, "focusVisible($('review'),panel=>panel.setAttribute?.('tabindex','-1'));", '{}');
+ const ui = replaceOnce(organizer, "focusVisible($('reviewHeading'));", '{}');
  await assert.rejects(checkPreview(ui), rejection(focusCheck, 0, 1));
 });
 test('Отрицательный контроль personalDays: восстановлено 0 из 2 изменённых дат', async () => {

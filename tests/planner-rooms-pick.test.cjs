@@ -7,6 +7,7 @@ const vm=require('node:vm');
 const scripts=['xpi/planner-ui.js','xpi/meetings.js'].map(filename=>({filename,source:readFileSync(filename,'utf8')}));
 const mail=name=>`${name}@example.invalid`;
 const owner='fixture-mailbox';
+const other='second-mailbox';
 const groups=[{name:'Север',email:mail('north')},{name:'Юг',email:mail('south')}];
 const rooms=[{name:'Кедр',email:mail('cedar')},{name:'Липа',email:mail('linden')}];
 const result=(items,complete=true)=>({items,complete});
@@ -57,7 +58,7 @@ async function setup({list=result(groups),search=()=>result(rooms)}={}){
   return elements.get(id);
  }
  const roomGroup=$('roomGroup'),hits=$('roomHits'),message=$('roomMessage'),status=$('status');
- const methods={inspect:()=>({calendars:[{key:owner,mail:mail('owner')}]}),
+ const methods={inspect:()=>({calendars:[{key:owner,mail:mail('owner')},{key:other,mail:mail('other')}]}),
   roomLists:()=>list,roomSearch:search,
   availability:(_key,p)=>({start:p.start,count:4,rows:[{email:mail('owner'),role:'Organizer',slots:'0000'}],
    choices:[{index:0,start:p.start,end:p.end,optionalConflicts:[]}]})};
@@ -94,6 +95,57 @@ async function setup({list=result(groups),search=()=>result(rooms)}={}){
 
 const listsCall=['roomLists',owner];
 const searchCall=(group=groups[0])=>['roomSearch',owner,group.email];
+
+async function switchMailbox(h,key){
+ const select=h.$('owner'),previous=select.value;
+ select.value=key;await select.fire('change');
+ assert.equal(select.value,previous);
+ assert.equal(h.$('switchNotice').hidden,false);
+ await h.$('switchConfirm').fire('click');
+ assert.equal(h.$('switchNotice').hidden,true);
+ assert.equal(select.value,key);
+}
+async function addRoom(h,index){
+ await h.load();await h.select(groups[0]);await h.find();
+ await h.hits.children[index].querySelectorAll('button')[0].fire('click');
+}
+async function checkRooms(h,key,resources,expected){
+ const before=h.calls.length;
+ await h.$('planCheck').fire('click');
+ assert.equal(h.calls.length,before+1,h.status.textContent);
+ const [method,actual,p]=h.calls[before];
+ assert.deepEqual([method,actual],['availability',key]);
+ assert.deepEqual(p.resources,resources);
+ assert.deepEqual(p.rooms,expected);
+}
+
+test('переговорная ящика А остаётся обычным ресурсом в Б и восстанавливается в черновике А',async()=>{
+ const h=await setup(),email=rooms[0].email,resources=[roster.resources,email];
+ await addRoom(h,0);
+ await checkRooms(h,owner,resources,[email]);
+ await switchMailbox(h,other);
+ assert.equal(h.$('resources').value,'');
+ h.$('resources').value=email;await h.$('resources').fire('input');
+ await checkRooms(h,other,[email],[]);
+ await switchMailbox(h,owner);
+ await checkRooms(h,owner,resources,[email]);
+ h.$('resources').value=email.toUpperCase();await h.$('resources').fire('input');
+ await checkRooms(h,owner,[email.toUpperCase()],[email]);
+ assert.deepEqual(h.calls.map(([name])=>name),['roomLists','roomSearch','availability','inspect','availability','inspect','availability','availability']);
+});
+
+test('сброс после создания забывает только переговорные текущего ящика',async()=>{
+ const h=await setup(),email=rooms[0].email;
+ await addRoom(h,0);await switchMailbox(h,other);
+ await addRoom(h,0);await checkRooms(h,other,[email],[email]);
+ h.ui.resetOwner();
+ assert.equal(h.$('resources').value,'');
+ h.$('resources').value=email;await h.$('resources').fire('input');
+ await checkRooms(h,other,[email],[]);
+ await switchMailbox(h,owner);
+ await checkRooms(h,owner,[roster.resources,email],[email]);
+ assert.deepEqual(h.calls.map(([name])=>name),['roomLists','roomSearch','inspect','roomLists','roomSearch','availability','availability','inspect','availability']);
+});
 
 test('загрузка групп записывает SMTP-адреса в значения опций и показывает число групп',async()=>{
  const h=await setup();

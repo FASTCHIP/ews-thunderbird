@@ -69,9 +69,10 @@ function harness(search){
  for(const key of [first,second]){
   const option=el('option');option.value=key;option.textContent=key;$('owner').append(option);
  }
- const directory=[],availability=[],previews=[];
+ const inspections=[],directory=[],availability=[],previews=[],writes=[];
  const api={
-  async orgInspect(owner,selected){return {owner,id:selected,stamp,subject,location,start,end,canChange:true,complete:true,
+  async meetConfirm(...args){writes.push(args);},
+  async orgInspect(owner,selected){inspections.push([owner,selected]);return {owner,id:selected,stamp,subject,location,start,end,canChange:true,complete:true,
    att:Object.entries(initial).flatMap(([field,emails])=>emails.map(email=>({email,role:roles[field]})))};},
   async directorySearch(...args){directory.push(args);return search(...args);},
   async availability(key,spec){
@@ -86,13 +87,15 @@ function harness(search){
   }
  };
  const tell=text=>{$('status').textContent=text;};
- const ctx=vm.createContext({$,api,document:{createElement:el},tell,formatLocal,dates:()=>'',
-  localIso:input=>new Date(input.value).toISOString(),review:view=>ctx.OrganizerUI.review(view),
+ const ctx=vm.createContext({$,api,document:{createElement:el},tell,formatLocal,timedInvitationRange:()=>'',
+  zoneName:()=> 'UTC',localInstant:d=>d.toISOString(),externalNote:()=> '\nВнешние адреса: статус неизвестен.',
+  localIso:input=>new Date(input.value).toISOString(),reviewGeneration:0,pending:null,busy:false,
+  review(view){ctx.pending=view;ctx.OrganizerUI.review(view);},
   async work(fn){tell('');try{await fn();}catch(e){tell(e.message);}}});
  for(const script of scripts)script.runInContext(ctx);
  for(const ui of [ctx.RosterUI,ctx.PlannerUI,ctx.OrganizerUI])ui.bind();
  const lookup=(host,email)=>$(host).children.find(n=>n.dataset.email===email);
- return {$,directory,availability,previews,
+ return {$,inspections,directory,availability,previews,writes,
   async open(key){
    $('owner').value=key;$('orgEvent').value=id;await $('orgLoad').click();
    assert.equal($('status').textContent,'');
@@ -120,7 +123,7 @@ function harness(search){
    assert.equal($('rosterTimeGate').hidden,true);
   },
   preview:()=>$('orgChange').click(),
-  back(){ $('review').hidden=true;$('controls').hidden=false; }
+  back(){ ctx.reviewGeneration++;ctx.pending=null;$('review').hidden=true;$('controls').hidden=false; }
  };
 }
 
@@ -180,3 +183,45 @@ test('Ошибка поиска показывает текст, очищает 
  await h.preview();assert.equal(h.status(),'');assert.deepEqual(h.previews,[previewCall(withGal)]);
  assert.deepEqual(h.directory,[[first,query,'directory'],[first,query,'directory']]);
 });
+
+for(const [source,email,other] of [['directory',gal,'contacts'],['contacts',contact,'directory']])
+ for(const field of ['required','optional'])
+  for(const scenario of ['возврат к источнику','возврат к запросу','повторный поиск']){
+   test(`${source}, ${field}, ${scenario}: обработчик отсоединённой кнопки не действует, новая кнопка добавляет адрес`,async()=>{
+    const h=harness(search),{$}=h;await h.open(first);await h.pick();
+    if(source==='contacts')h.source(source);
+    await h.find();assert.deepEqual(h.hitEmails(),[email]);
+    const button=()=>$('directoryHits').children[0].children.find(n=>n.dataset.add===field);
+    const old=button();assert.ok(old);
+    if(scenario==='возврат к источнику'){
+     h.source(other);assert.deepEqual(h.hitEmails(),[]);h.source(source);
+    }else if(scenario==='возврат к запросу'){
+     const input=$('directoryQuery');input.value=query+' Б';input.fire('input');
+     assert.deepEqual(h.hitEmails(),[]);input.value=query;input.fire('input');
+    }
+    await h.find();assert.deepEqual(h.hitEmails(),[email]);
+    const fresh=button();assert.ok(fresh);assert.ok(!walk($('directoryHits')).includes(old));
+    // Обычное добавление дубликата оставляет видимое сообщение об ошибке.
+    $('rosterEmail').value=required;await $('rosterAdd').click();
+    assert.equal(h.status(),'Этот адрес уже указан либо принадлежит организатору.');
+    assert.deepEqual(h.roster(),initial);assert.ok(h.message());
+    assert.equal($('planSelection').hidden,false);assert.equal($('rosterTimeGate').hidden,true);
+    const state=()=>({status:h.status(),roster:h.roster(),notice:$('rosterStatus').textContent,
+     hits:h.hitEmails(),message:h.message(),query:$('directoryQuery').value,contacts:$('directorySourceContacts').checked,
+     selection:$('planSelection').textContent,hidden:$('planSelection').hidden,gate:$('rosterTimeGate').hidden,
+     start:$('orgStart').value,end:$('orgEnd').value});
+    const before=state();
+    // Прямой вызов обработчика отсоединённой кнопки, не пользовательский щелчок.
+    await old.fire('click');
+    const after=state();assert.equal(button(),fresh);
+    // Обычный щелчок по кнопке текущей выдачи.
+    await fresh.click();
+    assert.deepEqual(h.inspections,[[first,id]]);
+    assert.deepEqual(h.directory,[[first,query,source],[first,query,source]]);
+    assert.deepEqual(h.availability,[[first,spec(initial)]]);
+    assert.deepEqual(h.previews,[]);assert.deepEqual(h.writes,[]);
+    assert.deepEqual(after,before);
+    assert.equal(h.status(),'');assert.deepEqual(h.roster(),{...initial,[field]:[...initial[field],email]});
+    assert.equal($('planSelection').hidden,true);assert.equal($('rosterTimeGate').hidden,false);
+   });
+  }

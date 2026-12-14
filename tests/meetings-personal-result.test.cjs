@@ -63,8 +63,21 @@ const cases=[
   {name:'повтор неподтверждённого личного события',verified:false,duplicate:true,
     text:'Повторная отправка не выполнялась. Для личного события приглашения не отправляются. Первоначальный результат чтением не подтверждён.'}
 ];
-for(const {name,verified,duplicate,text} of cases)test(name,async()=>{
-  const {$,calls,navigation}=await harness({accepted:true,verified,duplicate});
+const pending=cases.find(c=>!c.verified&&!c.duplicate);
+for(const c of cases.slice()){
+  if(c!==pending)cases.push({...c,name:c.name+' — причина игнорируется',verificationReason:'PersonalLocationMismatch'});
+}
+for(const [verificationReason,detail] of [
+  ['PersonalLocationMismatch','Не удалось подтвердить место события.'],
+  ['PersonalCategoriesMismatch','Не удалось подтвердить категории события.'],
+  ['PersonalReminderMismatch','Не удалось подтвердить напоминание.'],
+  ['AttachmentCountMismatch','Число файлов не совпало.'],
+  ['AttachmentNameMismatch','Имена файлов не совпали.'],
+  ['AttachmentSizeMismatch','Размер файлов не совпал.'],
+  ['UnknownReason','Вложения не удалось подтвердить.']
+])cases.push({...pending,name:verificationReason,verificationReason,text:pending.text+'\n'+detail});
+for(const {name,text,...result} of cases)test(name,async()=>{
+  const {$,calls,navigation}=await harness({accepted:true,...result});
   $('send').onclick();
   $('send').onclick();
   await tick();

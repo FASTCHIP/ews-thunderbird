@@ -97,7 +97,7 @@ function setup(version){
    done=true;return {done:false,value:new TextEncoder().encode(id)};
   }})}};
  }};
- const env=vm.createContext({$,document,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}},
+ const env=vm.createContext({$,document,work:fn=>fn(),localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}},
   Date:class extends Date{static now(){return Date.parse('2030-06-30T00:00:00Z');}},
   ChromeUtils:{importESModule:()=>({ExtensionUtils:{ExtensionError},
    ExtensionCommon:{ExtensionAPI:class{},EventManager:class{api(){}}},setTimeout,clearTimeout})},
@@ -124,6 +124,10 @@ function setup(version){
   if(typeof fn!=='function')return fn;
   return (...args)=>{calls.push([name,...structuredClone(args)]);return fn(...args);};
  }});
+ const note=/^function externalNote\(v\)\{[\s\S]*?^\}$/m.exec(source('meetings.js'));
+ assert.ok(note,'В meetings.js не найдена функция externalNote');
+ env.knownDomains=null;
+ vm.runInContext(note[0],env,{filename:'xpi/meetings.js'});
  vm.runInContext(source('organizer-ui.js'),env,{filename:'xpi/organizer-ui.js'});
  const ui=env.OrganizerUI;
  async function open(warning){

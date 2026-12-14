@@ -354,7 +354,7 @@ verify('Закрыто в grid186: для необработанного пис�
   assert.equal(h.journal(),'{}','журнал не изменён');
 },[
   ['preview отказывает, а не пропускает предложение','ctl',previewDay,"if(proposal&&v.reference.allDay===true)this.fail('ProposeAllDay');"],
-  ['карточка видит all-day по связанному элементу','ctl','((v.linked??v.reference??d).allDay===true?{allDay:true}:{})','((v.reference??d).allDay===true?{allDay:true}:{})']
+  ['карточка видит all-day по связанному элементу','ctl','source=v.linked??v.reference??d','source=v.reference??d']
 ]);
 
 const apiEntry=`ProposeAllDay:'${apiReason}',`;
@@ -377,7 +377,10 @@ verify('API: точный новый текст, остальные байты �
   assert.deepEqual(calls,[['previewReply',key,calendar,'accept',proposal,undefined]]);
   const rest=s.api.split(apiAllDayEntry).join('const msg={').split(apiEntry).join('');
   assert.equal(sha(rest),
-    '7daf4779be4595f3ae58fcb488eebb0ad0035e7b6a7e604289454e297962276d','байты api.js без ProposeAllDay и AllDayUnsupported');
+    // a002: к остатку добавлены ровно два метода чтения personalList и personalInspect.
+    // a052: только personalList принимает необязательный признак withCoverage.
+    // a058: только meetList добавляет тот же необязательный признак withCoverage.
+    '72357b54c0d7b0bdf216ae73e831e186daf9e291cbc23b19b8f9992dc9d32fab','байты api.js без ProposeAllDay и AllDayUnsupported');
 },[
   ['точный текст API','api',apiEntry,"ProposeAllDay:'Другой текст.',"],
   ['публичный набор API','api','getAPI(context){return {ewsReader:{','getAPI(context){return {ewsReader:{extra(){},'],

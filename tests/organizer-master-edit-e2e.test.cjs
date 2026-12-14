@@ -8,6 +8,7 @@ const vm=require('node:vm');
 const source=name=>readFileSync(`xpi/${name}`,'utf8');
 const owner='organizer@dept.invalid',guest='guest@dept.invalid',key='binding',folder='calendar';
 const masterId='series-master',rowId='series-occurrence',ck='master-v1';
+const person='person@outside.invalid',room='room@outside.invalid';
 const date='2030-07-01',start=`${date}T09:00:00Z`,end=`${date}T10:00:00Z`;
 const oldSubject='Старая тема',subject='Новая тема',location='Переговорная',audience='SendToNone';
 const previewBtn='orgMasterPreviewBtn',confirmBtn='orgMasterConfirmBtn',resultId='orgMasterConfirmMessage';
@@ -49,7 +50,8 @@ function calendarItem(id,version,title){
   T('NoEndRecurrence',[T('StartDate',date)])])]:[T('SeriesId',[],{Id:masterId}),T('RecurrenceId',start)];
  return T('CalendarItem',[itemId(id,version),T('ParentFolderId',[],{Id:folder}),
   ...Object.entries(fields).map(([name,value])=>T(name,value)),...series,T('StartTimeZone',[],{Id:'UTC'}),
-  T('Organizer',[mailbox(owner)]),T('RequiredAttendees',[T('Attendee',[mailbox(guest)])]),
+  T('Organizer',[mailbox(owner)]),T('RequiredAttendees',[guest,person].map(email=>T('Attendee',[mailbox(email)]))),
+  T('Resources',[T('Attendee',[mailbox(room)])]),
   T('EffectiveRights',[T('Modify','true')])]);
 }
 
@@ -91,7 +93,11 @@ async function harness(warning=''){
    assert.equal(b,binding);const token=String(soap.push({op,xml}));
    responses.set(token,exchange(op,xml));return token;
   }};
- const context=vm.createContext({$,document,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const context=vm.createContext({$,document,work:fn=>fn(),localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const note=/^function externalNote\(v\)\{[\s\S]*?^\}$/m.exec(source('meetings.js'));
+ assert.ok(note,'В meetings.js не найдена функция externalNote');
+ context.knownDomains=new Set(['dept.invalid']);
+ vm.runInContext(note[0],context,{filename:'xpi/meetings.js'});
  for(const name of ['zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller','organizer-controller','organizer-ui']){
   vm.runInContext(source(name+'.js'),context,{filename:`xpi/${name}.js`});
  }
@@ -143,6 +149,8 @@ test('Из строки серии можно изменить только те
  assert.deepEqual(named(calls,'orgMasterConfirm'),[]);
  assert.deepEqual(updates(soap),[]);
  assert.deepEqual(journalWrites,[]);
+ assert.deepEqual(structuredClone(results.orgMasterPreview.audienceGroups),{notified:[],silent:[guest,person,room]});
+ assert.deepEqual(message.split('\n').filter(line=>line.startsWith('Внешн')),['Внешние адреса: получателей нет.']);
 
  const firstCall=calls.length,firstSoap=soap.length;
  await click(confirmBtn);
@@ -168,6 +176,22 @@ test('Из строки серии можно изменить только те
  await click(confirmBtn);
  assert.deepEqual(named(calls.slice(retryCall),'orgMasterConfirm'),[]);
  assert.deepEqual(updates(soap.slice(retrySoap)),[]);
+});
+
+test('Предпросмотр уведомления всей серии показывает внешнего участника и зал без записи',async()=>{
+ const {$,soap,calls,journalWrites,results,draft,click}=await harness();
+ draft();$('orgMasterAudience').value='SendToAllAndSaveCopy';await click(previewBtn);
+ const view=results.orgMasterPreview;
+ assert.ok(view.token);
+ assert.equal(view.audience,'SendToAllAndSaveCopy');
+ assert.deepEqual(structuredClone(view.audienceGroups),{notified:[guest,person,room],silent:[]});
+ assert.deepEqual([...view.resources],[room]);
+ assert.deepEqual(named(calls,'orgMasterConfirm'),[]);
+ assert.ok(soap.every(({op})=>['GetFolder','GetItem'].includes(op)));
+ assert.deepEqual(journalWrites,[]);
+ const message=$('orgMasterMessage').textContent;
+ assert.deepEqual(message.split('\n').filter(line=>line.startsWith('Внешн')),
+  [`Внешние адреса (вне доменов организации): ${person}, ${room}`]);
 });
 
 test('Thunderbird 163: карточка читается, а обработчики правки не вызывают API или SOAP',async()=>{

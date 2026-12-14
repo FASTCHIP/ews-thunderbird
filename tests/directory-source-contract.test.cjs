@@ -315,17 +315,17 @@ scenarios.set(restrictedScenario,async options=>{
   }
   assertUnchanged(s,b,before);
 });
-scenarios.set('Схема: необязательный строковый source и тот же набор из 38 функций',()=>{
+scenarios.set('Схема: необязательный строковый source и точный набор из 40 функций',()=>{
   const functions=schema.find(ns=>ns.namespace==='ewsReader').functions;
   const expected=new Set([
     'start','inspect','clearCache','localInventory','forgetLocal','forgetOrphan','configure','refresh','signIn',
     'meetList','meetInspect','meetAttachment','meetAttachmentMail','meetMail','meetProposalMail','meetCreate',
-    'personalCreate','meetReply','meetConfirm','meetContext','directorySearch','nativeDirectorySearch','roomLists',
+    'personalList','personalInspect','personalCreate','meetReply','meetConfirm','meetContext','directorySearch','nativeDirectorySearch','roomLists',
     'roomSearch','availability','plannedCreate','orgList','orgInspect','orgMasterPreview','orgMasterRosterPreview',
     'orgMasterConfirm','orgProposalPreview',
     'orgRecover','orgPreview','occPreview','occCancelPreview','occRecover','occPending',
   ]);
-  assert.equal(functions.length,38);
+  assert.equal(functions.length,40);
   assert.deepEqual(new Set(functions.map(fn=>fn.name)),expected);
   const fn=functions.find(entry=>entry.name==='directorySearch');
   assert.equal(fn.async,true);

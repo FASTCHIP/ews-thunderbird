@@ -92,12 +92,14 @@ const oldGet='<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://
   '<s:Header><t:RequestServerVersion Version="Exchange2010_SP2"/><t:TimeZoneContext><t:TimeZoneDefinition Id="UTC"/>'+
   '</t:TimeZoneContext></s:Header><s:Body>'+oldGetBody+'</s:Body></s:Envelope>';
 
-test('GetItem: удаление ровно двух FieldURI восстанавливает прежние байты',()=>{
+test('GetItem: только два новых FieldURI вложений и исправление двух URI напоминания',()=>{
   a.equal(hash(oldGet),'4d1150e22488a184a70701cc036ec0d67b432b90431b9666186c4a43290f5b14');
   const request=W.personalCheckRequest('AAMk<&"');
   const added='<t:FieldURI FieldURI="item:HasAttachments"/><t:FieldURI FieldURI="item:Attachments"/>';
   a.ok(request.includes(added+'</t:AdditionalProperties>'));
-  a.deepEqual(Buffer.from(request.replace(added,'')),Buffer.from(oldGet));
+  const corrected=oldGet.replace('calendar:ReminderIsSet','item:ReminderIsSet')
+    .replace('calendar:ReminderMinutesBeforeStart','item:ReminderMinutesBeforeStart');
+  a.deepEqual(Buffer.from(request.replace(added,'')),Buffer.from(corrected));
 });
 
 test('GetItem: возвращает только метаданные файлов, не читая Content',()=>{

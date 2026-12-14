@@ -84,7 +84,7 @@ function planner(code,{hold=Promise.resolve(),fail=false}={}){
   api:api({async availability(...args){
    trace.push(['availability',structuredClone(args),busy]);await hold;
    if(fail)throw Error('VM: графики недоступны.');
-   return {rows:[{email:owner,working:{start:'09:00',end:'18:00'}},null]};
+   return {rows:[{email:owner,working:{days:[2],start:'09:00',end:'18:00',timeZone:'UTC'}},null]};
   }}),async work(fn,report=tell){
    if(busy)return;
    busy=true;trace.push(['work:enter']);document.body.focus();tell('');report('');
@@ -170,14 +170,14 @@ const cases=new Map([
    assert.deepEqual(h.previews,[[owner,wire(start.value),wire(end.value)]]);assert.deepEqual(h.writes,[]);
   }
  }],
- ['Дефект (снимок): ввод окончания за max гасит предупреждение, но интервал не исправлен',async code=>{
+ ['Личное: окончание за max не снимает предупреждение даже при верном порядке дат',async code=>{
   const h=await personal(code),{start,end,date,message}=h;
   end.max=date('02');h.edit(start,end.max);
   assert.equal(message.textContent,warning);
   h.edit(end,date('02','11:00'));
   assert.ok(end.value>start.value&&end.value>end.max);
   assert.equal(end.reportValidity(),false);
-  assert.equal(message.textContent,'','Текущее поведение: предупреждение снято преждевременно');
+  assert.equal(message.textContent,warning,'Нельзя снимать предупреждение за пределом max');
   await h.submit();assert.deepEqual([h.previews,h.writes],[[],[]]);
  }],
  ['Часы: разметка, единственный вызов, точные тексты, фокус и отсутствие записей',async code=>{
@@ -190,7 +190,7 @@ const cases=new Map([
   const spec={start:'2030-04-02T09:00:00.000Z',end:'2030-04-02T18:00:00.000Z',duration:60,
    required:[guest],optional:[],resources:[],rooms:[],includeOptional:true};
   assert.deepEqual(h.trace,[['work:enter'],['availability',[owner,spec,true],true],['work:exit']]);
-  assert.deepEqual(h.rows(),[`${owner} — 09:00–18:00`,`${guest} — нет данных о рабочих часах`]);
+  assert.deepEqual(h.rows(),[`${owner} — Вт 09:00–18:00 (местное время участника)`,`${guest} — нет данных о рабочих часах`]);
   assert.equal($('planMessage').textContent,notice);assert.equal(h.document.activeElement,button);
   assert.equal($('timeline').children.length,0);assert.deepEqual(h.writes,[]);
   const failed=planner(code,{fail:true});await failed.click();

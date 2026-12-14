@@ -19,7 +19,7 @@ function el(){
   setAttribute(name,value){attrs.set(name,value);},getAttribute(name){return attrs.get(name)??null;},removeAttribute(name){attrs.delete(name);}};
 }
 function harness({describe=()=>({writeWarning:warning}),omit=[],startupWarning}={}){
- const calls=[],writes=[],messages=[];
+ const calls=[],writes=[],messages=[],ranges=[];
  const ids=['owner','status','orgEvent','orgPending','orgLoad','orgAbout','orgDetail','orgRoster','orgWarning',
   'orgEdit','orgCancelBox','orgSubject','orgLocation','orgStart','orgEnd','occBox','occDate',...buttons];
  const nodes=Object.fromEntries(ids.filter(id=>!omit.includes(id)).map(id=>[id,el()]));
@@ -52,12 +52,13 @@ function harness({describe=()=>({writeWarning:warning}),omit=[],startupWarning}=
    // Как lock(false) на странице, в том числе после открытия карточки.
    for(const node of Object.values(nodes))node.disabled=node.dataset?.unavailable==='yes';
   }},
-  dates:()=> 'Время встречи',formatLocal:d=>d.toISOString(),RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){}},
+  timedInvitationRange(...args){ranges.push(args);return 'Время приглашения';},
+  formatLocal:d=>d.toISOString(),localInstant:d=>d.toLocaleString(),RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){}},
   previewListedOccurrence:kind=>api[kind==='occCancel'?'occCancelPreview':'occPreview'](),
   review:()=>api.meetConfirm()});
  vm.runInContext(source,ctx,{filename:'organizer-ui.js'});
  ctx.OrganizerUI.bind();
- return {$,calls,writes,messages,ui:ctx.OrganizerUI,
+ return {$,calls,writes,messages,ranges,ui:ctx.OrganizerUI,
   async choose(id){$('orgEvent').value=id;await $('orgEvent').onchange();},
   async tryWrites(){
    // Прямые вызовы обходят disabled, чтобы отдельно проверить защиту обработчиков.
@@ -81,6 +82,26 @@ test('при выборе в режиме чтения кнопки отключ
  await h.tryWrites();
  h.assertMode(true);
  assert.deepEqual(h.calls,[]);
+ assert.deepEqual(h.writes,[]);
+});
+
+test('при writeWarning разовая встреча показывает время приглашения без возможности записи',async()=>{
+ const h=harness();
+ await h.choose(single);
+ h.assertMode(true);
+ assert.deepEqual(h.ranges,[]);
+ await h.$('orgLoad').onclick();
+ assert.deepEqual(h.ranges,[[start,end]]);
+ assert.equal(h.$('orgAbout').textContent,`Разовая встреча\nОрганизатор: ${owner}\nВремя приглашения`);
+ h.assertMode(true);
+ assert.equal(h.$('orgDetail').hidden,false);
+ assert.equal(h.$('orgEdit').hidden,true);
+ assert.equal(h.$('orgCancelBox').hidden,true);
+ const reads=[['inspect'],['inspect'],['orgInspect',owner,single]];
+ assert.deepEqual(h.calls,reads);
+ await h.tryWrites();
+ h.assertMode(true);
+ assert.deepEqual(h.calls,reads);
  assert.deepEqual(h.writes,[]);
 });
 

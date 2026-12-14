@@ -111,7 +111,7 @@ test('удалённые функции не объявлены, подтвер�
     // Глобальная проверка не видит локальные объявления внутри OrganizerUI.
     assert.doesNotMatch(organizerSource, new RegExp(`\\b${name}\\b`));
   }
-  assert.deepEqual(Object.keys(ctx.OrganizerUI), ['bind', 'reset', 'list', 'open', 'review', 'isAction', 'finish']);
+  assert.deepEqual(Object.keys(ctx.OrganizerUI), ['bind', 'reset', 'list', 'open', 'review', 'isAction', 'finish', 'unsavedEdit']);
   await loadMeetings();
   const view = {owner, old, recipients: ['guest@dept.invalid'], resources: []};
 
@@ -127,6 +127,19 @@ test('удалённые функции не объявлены, подтвер�
   assert.match($('reviewText').textContent, /^Причина: Перенос$/m);
   assert.equal($('send').textContent, 'Отменить встречу и уведомить всех');
   assert.equal($('review').hidden, false);
+});
+
+test('Изменение одиночной встречи: внешние адреса показаны отдельной строкой один раз', async () => {
+  const {$, ctx, loadMeetings} = harness();
+  ctx.browser.ewsReader.inspect = async () => ({calendars: [{key: owner, mail: owner}], cfg: {domains: ['dept.invalid']}});
+  await loadMeetings();
+  const external = 'guest@outside.invalid';
+  ctx.review({...old, old, owner, kind: 'change', subject: 'Новая тема', recipients: [guest, external], resources: []});
+  const text = $('reviewText').textContent;
+  assert.match(text, /^Обновление существующей встречи\n/);
+  assert.deepEqual(text.split('\n').filter(line => /^Внешн/.test(line)),
+    [`Внешние адреса (вне доменов организации): ${external}`]);
+  assert.doesNotMatch(text, /\n\n/);
 });
 
 const guest = 'guest@dept.invalid', room = 'room@dept.invalid';

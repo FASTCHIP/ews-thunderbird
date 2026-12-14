@@ -94,7 +94,7 @@ function setup(){
     return token;
    }});
   return {inspect:()=>ctl.orgInspect(key,id),preview:stamp=>ctl.orgMasterRosterPreview(key,id,stamp,{members:after}),
-   confirm:token=>ctl.confirm(token),recover:()=>ctl.orgRecover(key,id)};
+   confirm:token=>ctl.confirm(token),recover:()=>ctl.orgRecover(key,id),ui:()=>mountList(env,ctl)};
  }
  return {boot,entries,journalWrites,transport,calls,remote:()=>structuredClone(remote),
   ops:from=>calls.slice(from).map(({op,version})=>version===undefined?op:`${op}:${version}`),
@@ -223,4 +223,81 @@ test('ACK с другим ChangeKey не заменяет чтение: pending 
  await rejectWithoutWrites(h,()=>client.confirm(token),'PreviewExpired');
  await rejectWithoutWrites(h,()=>restarted.confirm(token),'PreviewExpired');
  assertUpdate(h);
+});
+
+function mountList(env,ctl){
+ const createElement=tag=>({tag,dataset:{},children:[],append(child){this.children.push(child);},
+  replaceChildren(){this.children=[];}});
+ const nodes={owner:{value:key},orgEvent:createElement('select'),orgPending:createElement('div'),status:{}};
+ const trace=[],results=[];
+ const api={
+  orgList(k){trace.push(['orgList',k]);return ctl.orgList(k);},
+  async orgRecover(k,item){
+   trace.push(['orgRecover',k,item]);
+   const result=await ctl.orgRecover(k,item);results.push(plain(result));return result;
+  },
+  occPending:async()=>[]};
+ Object.assign(env,{api,document:{createElement},$:name=>nodes[name],localInstant:d=>d.toISOString(),
+  work:fn=>fn(),tell:text=>{nodes.status.textContent=text;},RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const filename='xpi/organizer-ui.js';
+ vm.runInContext(readFileSync(filename,'utf8'),env,{filename});
+ const rows=()=>nodes.orgPending.children.flatMap(box=>box.children.filter(b=>b.tag==='button')
+  .map(button=>({button,warning:box.textContent})));
+ return {list:()=>env.OrganizerUI.list(),trace,results,status:()=>nodes.status.textContent,
+  ids:()=>rows().map(r=>r.button.dataset.item).sort(),
+  target:()=>rows().find(r=>r.button.dataset.item===id)};
+}
+
+test('после ACK и перезапуска кнопка проверяет состав всей серии без повторной отправки',async t=>{
+ const h=setup(),client=h.boot(),[token]=await previews(h,client,1),from=h.calls.length;
+ h.transport.mutateRead=snapshot=>{if(snapshot.version===nextCk)snapshot.version=null;};
+ await assert.rejects(client.confirm(token),{code:'OrganizerUncertain'});
+ assert.deepEqual(h.ops(from),[...readMaster(ck),'UpdateItem','GetItem:null']);
+ const record=assertUpdate(h),acked=pending({...record,ack:true});
+ assert.deepEqual(h.entries(),acked);
+ assert.deepEqual(h.journalWrites,[pending(record),acked]);
+
+ const restart=h.calls.length,ui=h.boot().ui(),list=['orgList',key],recover=['orgRecover',key,id];
+ await ui.list();
+ assert.deepEqual(ui.trace,[list]);
+ assert.deepEqual(h.ops(restart),[]);
+ assert.deepEqual(ui.ids(),[otherId,id]);
+ const first=ui.target();
+ await first.button.onclick();
+ assert.deepEqual(ui.trace,[list,recover,list]);
+ assert.deepEqual(ui.results,[{verified:false,missingChangeKey:true}]);
+ assert.deepEqual(h.ops(restart),readMaster(null));
+ assert.deepEqual(h.entries(),acked);
+ assert.deepEqual(h.journalWrites,[pending(record),acked]);
+ assert.deepEqual(ui.ids(),[otherId,id]);
+ const second=ui.target(),unconfirmed=ui.status();
+ assert.notEqual(second.button,first.button);
+ assert.match(unconfirmed,/не подтвержд[её]н/i);
+
+ delete h.transport.mutateRead;
+ await first.button.onclick();
+ assert.deepEqual(ui.trace,[list,recover,list]);
+ assert.deepEqual(h.ops(restart),readMaster(null));
+ assert.deepEqual(h.entries(),acked);
+ assert.equal(ui.status(),unconfirmed);
+ await second.button.onclick();
+ assert.deepEqual(ui.trace,[list,recover,list,recover,list]);
+ assert.deepEqual(ui.results,[{verified:false,missingChangeKey:true},{verified:true,kind}]);
+ assert.deepEqual(h.ops(restart),[...readMaster(null),...readMaster(nextCk)]);
+ assert.deepEqual(h.journalWrites,[pending(record),acked,receipt(h,record)]);
+ assert.deepEqual(ui.ids(),[otherId]);
+ assertUpdate(h);
+
+ await t.test('предупреждение о всей серии до и после перечитывания',()=>{
+  for(const row of [first,second])assert.match(row.warning,/всей серии/);
+ });
+ await t.test('нет версии именно серии',()=>{
+  assert.match(unconfirmed,/ChangeKey|верси/i);
+  assert.match(unconfirmed,/серии/);
+ });
+ await t.test('подтверждено изменение всей серии, а не отдельной встречи',()=>{
+  assert.match(ui.status(),/подтвержд[её]н|проверен/i);
+  assert.doesNotMatch(ui.status(),/не подтвержд|не проверен|Изменение проверено чтением/i);
+  assert.match(ui.status(),/всей серии/);
+ });
 });

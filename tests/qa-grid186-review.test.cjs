@@ -175,7 +175,7 @@ check('Карточка и stamp: точные поля и значения дл
   for(const [source,processed,allDay,reads] of [[letter,false,true,linkedReads],[letter,true,true,linkedReads],
     [letter,false,undefined,linkedReads],[calendar,false,true,calendarReads],[calendar,false,undefined,calendarReads]]){
     const h=setup(changes,{allDay,processed}), mail=source===letter, id=mail?'letter':'event';
-    const expected={...card,...(allDay?{allDay:true}:{})};
+    const expected={...card,...(allDay?{allDay:true,allDayDates:null}:{})};
     assert.deepEqual(plain(await h.controller.inspectInvitation(key,source)),expected,'состав карточки');
     assert.deepEqual(h.trace.splice(0),reads);
     const view=await h.preview(source,null,'accept',' Текст ');
@@ -186,7 +186,7 @@ check('Карточка и stamp: точные поля и значения дл
     assert.deepEqual(h.trace,reads);
   }
 },[
-  ['состав карточки','ctl','((v.linked??v.reference??d).allDay===true?{allDay:true}:{})','((v.reference??d).allDay===true?{allDay:true}:{})'],
+  ['состав карточки','ctl','source=v.linked??v.reference??d','source=v.reference??d'],
   ['прежний stamp','ctl','reference.id,reference.actions,mine]','reference.id,reference.actions,mine,linked?.allDay]']
 ]);
 
@@ -288,7 +288,7 @@ check('Байтовые снимки: карта сообщений и оста�
   assert.equal(sha(mapSource),'4364e429180755db056c4f8b8dc3d08844786559d00ef1e3491d2808488819f0','UTF-8 карты meetCall');
   const rest=swap(swap(source,'const msg={'+allDayEntry,'const msg={'),`ProposeAllDay:'${dayMessage}',`,'');
   const reviewed=read('tests/qa-grid184-review.test.cjs');
-  const digest='7daf4779be4595f3ae58fcb488eebb0ad0035e7b6a7e604289454e297962276d';
+  const digest='72357b54c0d7b0bdf216ae73e831e186daf9e291cbc23b19b8f9992dc9d32fab';
   assert.ok(reviewed.includes(`'${digest}','байты api.js без ProposeAllDay и AllDayUnsupported'`));
   assert.equal(sha(rest),digest,'снимок остатка grid184');
   const h=setup(changes);

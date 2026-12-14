@@ -99,7 +99,7 @@ for(const {name,kind,view,duplicate=true,verified=true,text} of cases)test(name,
   await tick();
 
   assert.deepEqual(structuredClone(calls),[['inspect'],...(kind==='reply'?
-    [['meetList',owner],['meetInspect',owner,selection],['meetReply',owner,selection,'accept',undefined,undefined]]:
+    [['meetList',owner,true],['meetInspect',owner,selection],['meetReply',owner,selection,'accept',undefined,undefined]]:
     [kind==='create'?['meetCreate',owner,createInput]:['personalCreate',owner,personalInput]]),
     ['meetConfirm',kind+'-token']]);
   assert.equal($('status').textContent,text);

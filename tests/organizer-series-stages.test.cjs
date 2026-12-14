@@ -8,6 +8,7 @@ const vm=require('node:vm');
 const scripts=['xpi/organizer-ui.js','xpi/meetings.js'].map(filename=>
  new vm.Script(readFileSync(filename,'utf8'),{filename}));
 const owner='box@example.invalid',guest='guest@example.invalid',extra='new@example.invalid';
+const previewOwner='preview@example.invalid',ownerLine=`Ящик организатора: ${previewOwner}`;
 const day='2030-07-01',start=`${day}T09:00:00.000Z`,end=`${day}T10:00:00.000Z`;
 const old={subject:'Планёрка',location:'Зал',start,end};
 const stamp='версия-1',master='master',single='single',occ='occurrence';
@@ -19,7 +20,14 @@ const occHint='Серия целиком не изменяется: действ
 const fault=()=>Object.assign(Error(slotText),{code:'SlotChanged'});
 const walk=node=>[node,...node.children.flatMap(walk)];
 
-async function harness({modify=true,slotRefusal}={}){
+function expectedBound(instant){
+ const date=new Date(instant),minutes=-date.getTimezoneOffset();
+ const pad=n=>String(n).padStart(2,'0');
+ return `${date.toLocaleString()} UTC${minutes<0?'-':'+'}${pad(Math.floor(Math.abs(minutes)/60))}:${pad(Math.abs(minutes)%60)}`;
+}
+const expectedRange=(from,to)=>`${expectedBound(from)} — ${expectedBound(to)}`;
+
+async function harness({modify=true,slotRefusal,cancelBounds,singleValues=old,domains,masterDelivery,roster,rosterView}={}){
  const nodes=new Map(),buttons=new Set(),trace=[];
  const staticButtons=new Set('orgChange orgCancel orgLoad orgMasterPreviewBtn orgMasterClearLocationBtn orgMasterConfirmBtn send cancel occPreview occCancelPreview'.split(' '));
  function el(tag,id=''){
@@ -49,22 +57,22 @@ async function harness({modify=true,slotRefusal}={}){
  $('occMessage').setAttribute('role','status');
  $('orgMasterConfirmBtn').textContent='Изменить серию в Exchange';
  let previewNumber=0,stagedMaster,masterValues=old;
- const rowStart=`${day}T11:00:00.000Z`;
+ const rowStart=cancelBounds?.start??`${day}T11:00:00.000Z`;
  const methods={
-  inspect:()=>({calendars:[{key:owner,mail:owner}]}),
-  orgList:()=>({items:[{id:single,title:old.subject,start},
+  inspect:()=>({calendars:[{key:owner,mail:owner}],...(domains&&{cfg:{domains}})}),
+  orgList:()=>({items:[{id:single,title:singleValues.subject,start:singleValues.start},
    {id:master,title:old.subject,start,type:'RecurringMaster',startTz:'UTC'},
    {id:occ,title:old.subject,start:rowStart,type:'Occurrence',startTz:'UTC'}],pending:[]}),
   occPending:()=>[],refresh:()=>{},
   orgInspect:(_key,id)=>({id,owner,stamp,...old,canChange:modify,canCancel:modify,complete:true,att:[],
-   ...(id===single?{}:{...masterValues,kind:'seriesReadOnly',id:master,startLocal:`${day} 09:00`,endLocal:`${day} 10:00`,startTz:'UTC',
+   ...(id===single?singleValues:{...masterValues,kind:'seriesReadOnly',id:master,startLocal:`${day} 09:00`,endLocal:`${day} 10:00`,startTz:'UTC',
     recurrence:{type:'Daily',interval:1,range:{kind:'none',start:day}},exceptions:{modified:0,deleted:0},
-    roster:{addresses:[guest],required:[guest],resources:[]}})}),
+    roster:roster??{addresses:[guest],required:[guest],resources:[]}})}),
   orgMasterPreview:(_key,_id,_stamp,{audience,...values})=>{
-   stagedMaster={token:`master-${++previewNumber}`,audience,old,values:{...old,...values}};
+   stagedMaster={token:`master-${++previewNumber}`,owner:previewOwner,audience,old,values:{...old,...values},...masterDelivery};
    return stagedMaster;
   },
-  orgMasterRosterPreview:()=>({token:'roster-1',audience:{mode:'SendToChangedAndSaveCopy',
+  orgMasterRosterPreview:()=>rosterView??({token:'roster-1',owner:previewOwner,audience:{mode:'SendToChangedAndSaveCopy',
    added:[extra],removed:[],updates:[],silent:[guest],moved:[]}}),
   orgMasterConfirm:token=>{
    assert.equal(token,stagedMaster.token);
@@ -73,12 +81,14 @@ async function harness({modify=true,slotRefusal}={}){
    return {verified:true};
   },
   // API намеренно не повторяет проверку прав: тестируем защиту самой формы.
-  orgPreview:(_key,_id,_stamp,kind,draft)=>({kind,token:`${kind}-1`,owner,old,...draft,recipients:[guest],resources:[]}),
+  orgPreview:(_key,_id,_stamp,kind,draft)=>({kind,token:`${kind}-1`,owner,old:singleValues,...draft,recipients:[guest],resources:[]}),
   occPreview:(_key,_id,{date,audience,change})=>{
    if(slotRefusal==='preview')throw fault();
    return {token:'occ-1',kind:'occurrence',date,audience,subject:old.subject,owner,index:2,
     old:{start:rowStart,end:`${day}T12:00:00.000Z`},...change,notify:false};
   },
+  occCancelPreview:(_key,_id,{date,audience})=>({token:'occ-cancel-1',kind:'occCancel',date,audience,
+   subject:old.subject,owner,index:125,old:cancelBounds,notify:audience===all,recipients:[guest]}),
   meetConfirm:token=>{
    if(token==='occ-1')throw fault();
    assert.equal(token,'cancel-1');
@@ -102,7 +112,7 @@ async function harness({modify=true,slotRefusal}={}){
  trace.length=0;
  return {$,trace,async open(id){$('orgEvent').value=id;await $('orgEvent').onchange();await $('orgLoad').onclick();},
   input(id,value){$(id).value=value;$(id).fire('input');},
-  local:instant=>ctx.formatLocal(new Date(instant)),dates:ctx.dates};
+  local:instant=>ctx.formatLocal(new Date(instant))};
 }
 
 const inspected=id=>['orgInspect',owner,id];
@@ -145,7 +155,7 @@ test('Тема и очистка места — отдельные предпр�
  const preview=$('orgMasterPreviewBtn').onclick();
  await $('orgMasterPreviewBtn').onclick();await preview;
  assert.equal($('orgMasterConfirmBtn').hidden,false);
- assert.equal($('orgMasterMessage').textContent,`Тема: Планёрка → Новая тема\nМесто: Зал → Зал\nУведомления: всех участников с сохранением копии.\n${noWrite}`);
+ assert.equal($('orgMasterMessage').textContent,`${ownerLine}\nТема: Планёрка → Новая тема\nМесто: Зал → Зал\nУведомления: всех участников с сохранением копии.\n${noWrite}`);
  const topic=masterPreview({audience:all,subject:'Новая тема'});
  assert.deepEqual(trace,[inspected(master),topic]);
  input('orgMasterAudience',none);
@@ -154,7 +164,7 @@ test('Тема и очистка места — отдельные предпр�
  assert.deepEqual(trace,[inspected(master),topic]);
  await $('orgMasterClearLocationBtn').onclick();
  assert.equal($('orgMasterSubject').value,'Новая тема');
- assert.equal($('orgMasterMessage').textContent,`Тема: Планёрка → Планёрка\nМесто: Зал → не указано\nУведомления: никого не уведомлять.\n${noWrite}`);
+ assert.equal($('orgMasterMessage').textContent,`${ownerLine}\nТема: Планёрка → Планёрка\nМесто: Зал → не указано\nУведомления: никого не уведомлять.\n${noWrite}`);
  const clear=masterPreview({audience:none,location:''});
  assert.deepEqual(trace,[inspected(master),topic,clear]);
  assert.equal($('orgMasterConfirmBtn').hidden,false);
@@ -165,6 +175,35 @@ test('Тема и очистка места — отдельные предпр�
   ['UpdateItem',master,'master-2',none,{...old,location:''}],...reloaded,inspected(master)]);
  assert.equal($('orgMasterConfirmBtn').hidden,true);
  assert.equal($('orgMasterConfirmMessage').textContent,'Изменение серии подтверждено чтением Exchange.');
+});
+
+const externalGuest='guest@outside.invalid',room='room@outside.invalid',silent='silent@outside.invalid';
+const domains=['ExAmPlE.InVaLiD'];
+const externalLine=`Внешние адреса (вне доменов организации): ${externalGuest}, ${room}`;
+for(const [name,clear,audience,known,expected] of [
+ ['тема',false,all,domains,externalLine],
+ ['очистка места',true,all,domains,externalLine],
+ ['без доменов',false,all,undefined,'Внешние адреса: статус неизвестен (список доменов организации не задан).'],
+ ['без писем',true,none,domains,'Внешние адреса: получателей нет.']
+])test(`Внешние адреса в предпросмотре всей серии: ${name}`,async()=>{
+ const notified=[guest,externalGuest,room],recipients=[...notified,silent];
+ const masterDelivery={recipients,resources:[room,silent],audienceGroups:audience===none?
+  {notified:[],silent:recipients}:{notified,silent:[silent]}};
+ const {$,open,input,trace}=await harness({domains:known,masterDelivery});
+ await open(master);
+ input('orgMasterSubject','Новая тема');
+ input('orgMasterAudience',audience);
+ await $(clear?'orgMasterClearLocationBtn':'orgMasterPreviewBtn').onclick();
+ const lines=$('orgMasterMessage').textContent.split('\n');
+ assert.equal($('orgMasterConfirmBtn').hidden,false);
+ input('orgMasterAudience',audience===all?none:all);
+ assert.equal($('orgMasterMessage').textContent,'');
+ assert.equal($('orgMasterConfirmBtn').hidden,true);
+ assert.equal($('orgMasterConfirmBtn').disabled,true);
+ await $('orgMasterConfirmBtn').onclick();
+ assert.deepEqual(trace,[inspected(master),masterPreview(clear?{audience,location:''}:{audience,subject:'Новая тема'})]);
+ assert.deepEqual(lines.filter(line=>line.startsWith('Внешн')),[expected]);
+ assert.equal(lines[0],ownerLine);
 });
 
 test('Предпросмотр состава показывает фактические группы, а не справочные адреса карточки',async()=>{
@@ -185,8 +224,45 @@ test('Предпросмотр состава показывает фактич�
  assert.equal($('orgMasterRosterConfirmText').textContent,'Подтвердите изменение состава всей серии и отправку указанных уведомлений.');
 });
 
+const removed='removed@outside.invalid';
+const changedLine=`Внешние адреса (вне доменов организации): ${externalGuest}, ${removed}`;
+for(const [name,notifyAll,known,expected] of [
+ ['только изменения',false,domains,changedLine],
+ ['уведомить всех',true,domains,`${changedLine}, ${room}`],
+ ['без доменов',false,undefined,'Внешние адреса: статус неизвестен (список доменов организации не задан).']
+])test(`Внешние адреса при изменении состава всей серии: ${name}`,async()=>{
+ const roster={addresses:[removed,room],required:[removed],resources:[room]};
+ const members={required:[extra,externalGuest],optional:[],resources:[room]};
+ const rosterView={token:'roster-1',owner:previewOwner,recipients:[extra,externalGuest,room,silent],resources:[room,silent],
+  audience:{mode:notifyAll?all:'SendToChangedAndSaveCopy',added:[extra,externalGuest],removed:[removed],
+   updates:notifyAll?[room]:[],silent:notifyAll?[]:[room],moved:[]}};
+ const {$,open,trace}=await harness({domains:known,roster,rosterView});
+ await open(master);
+ const required=walk($('orgMasterRoster')).find(n=>n.tag==='textarea');
+ required.value=members.required.join('\n');required.fire('input');
+ const notify=$('orgMasterRosterNotifyAll'),confirm=$('orgMasterRosterConfirmBtn');
+ notify.checked=notifyAll;notify.fire('change');
+ await $('orgMasterRosterPreviewBtn').onclick();
+ const audience=$('orgMasterRosterAudience'),result=$('orgMasterRosterResult');
+ const [mailbox,next]=result.children;
+ const lines=audience.children.filter(n=>n.textContent.startsWith('Внешн'));
+ assert.equal(confirm.hidden,false);
+ notify.checked=!notifyAll;notify.fire('change');
+ assert.equal(result.children.length,0);
+ assert.equal(confirm.hidden,true);
+ assert.equal(confirm.disabled,true);
+ await confirm.onclick();
+ assert.deepEqual(trace,[inspected(master),['orgMasterRosterPreview',owner,master,stamp,{members,notifyAll}]]);
+ assert.deepEqual(lines.map(n=>[n.tag,n.textContent]),[['p',expected]]);
+ assert.equal(audience.children.at(-2).tag,'ul');
+ assert.equal(audience.children.at(-1),lines[0]);
+ assert.equal(mailbox.tag,'p');
+ assert.equal(mailbox.textContent,ownerLine);
+ assert.equal(next,audience);
+});
+
 for(const stage of ['preview','confirm'])test(`SlotChanged (${stage}): подтверждение закрыто, подпись экземпляра остаётся`,async()=>{
- const {$,open,trace,local,dates}=await harness({slotRefusal:stage});
+ const {$,open,trace,local}=await harness({slotRefusal:stage});
  await open(occ);
  const change={start:`${day}T13:00:00.000Z`,end:`${day}T14:00:00.000Z`};
  Object.assign($('occDate'),{value:day});$('occAudience').value=none;
@@ -196,8 +272,10 @@ for(const stage of ['preview','confirm'])test(`SlotChanged (${stage}): подт�
   ['occPreview',owner,occ,{scope:'occurrence',date:day,audience:none,change}]];
  assert.deepEqual(trace,expected);
  const heading=['Изменение только этого экземпляра серии',`Ящик организатора: ${owner}`,'Тема: Планёрка',
-  `Экземпляр: ${day} (номер 2 в серии)`,`Было: ${dates(`${day}T11:00:00.000Z`,`${day}T12:00:00.000Z`)}`,
-  `Будет: ${dates(change.start,change.end)}`,'Письма: не отправляются (явно выбрано «никому»).',
+  `Экземпляр: ${day} (номер 2 в серии)`,`Часовой пояс компьютера: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+  `Было: ${expectedRange(`${day}T11:00:00.000Z`,`${day}T12:00:00.000Z`)}`,
+  `Будет: ${expectedRange(change.start,change.end)}`,'Письма: не отправляются (явно выбрано «никому»).',
+  'Внешние адреса: получателей нет.',
   'Запрос касается только выбранного экземпляра. Серия целиком не переписывается.'].join('\n');
  if(stage==='confirm'){
   assert.equal($('review').hidden,false);
@@ -217,20 +295,87 @@ for(const stage of ['preview','confirm'])test(`SlotChanged (${stage}): подт�
  assert.deepEqual(trace,expected);
 });
 
+test('Отмена перенесённого экземпляра: два разных смещения для повторяющегося часа',async()=>{
+ const previous=process.env.TZ,originalZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+ try{
+  process.env.TZ='America/New_York';
+  assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone,'America/New_York');
+  // Обе границы приходят из Exchange, а не из полей местного времени.
+  const date='2030-11-02',bounds={start:'2030-11-03T05:30:00.000Z',end:'2030-11-03T06:30:00.000Z'};
+  const {$,open,trace}=await harness({cancelBounds:bounds});
+  await open(occ);
+  $('occDate').value=date;$('occAudience').value=all;
+  await $('occCancelPreview').onclick();
+  const expected=[inspected(occ),['refresh',owner],['orgList',owner],
+   ['occCancelPreview',owner,occ,{scope:'occurrence',date,audience:all}]];
+  assert.deepEqual(trace,expected);
+  assert.equal($('review').hidden,false);
+  assert.equal($('send').textContent,'Отменить этот экземпляр');
+  const text=$('reviewText').textContent;
+  await $('cancel').onclick();await $('send').onclick();
+  assert.equal($('review').hidden,true);
+  assert.deepEqual(trace,expected);
+  assert.equal(text,['Отмена только этого экземпляра серии',`Ящик организатора: ${owner}`,'Тема: Планёрка',
+   'Экземпляр: 2030-11-02 (номер 125 в серии)','Часовой пояс компьютера: America/New_York',
+   `Время: ${new Date(bounds.start).toLocaleString()} UTC-04:00 — ${new Date(bounds.end).toLocaleString()} UTC-05:00`,
+   `Письма: ${guest}`,'Внешние адреса: статус неизвестен (список доменов организации не задан).',
+   'Запрос касается только выбранного экземпляра. Серия целиком не переписывается.'].join('\n'));
+ }finally{
+  process.env.TZ=previous??originalZone;
+  if(previous===undefined)delete process.env.TZ;
+  assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone,originalZone);
+ }
+});
+
+test('Перенос обычной встречи через повторяющийся час: смещение каждой границы до и после правки',async()=>{
+ const previous=process.env.TZ,originalZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+ try{
+  process.env.TZ='America/New_York';
+  assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone,'America/New_York');
+  // Вторая граница исходной встречи — второе 01:45 из Exchange.
+  const before={...old,start:'2030-11-03T05:15:00.000Z',end:'2030-11-03T06:45:00.000Z'};
+  const after={...old,subject:'Новая тема',start:'2030-11-03T07:10:00.000Z',end:'2030-11-03T07:50:00.000Z'};
+  const {$,open,input,trace}=await harness({singleValues:before});
+  await open(single);
+  input('orgSubject',after.subject);
+  input('orgStart','2030-11-03T02:10');input('orgEnd','2030-11-03T02:50');
+  await $('orgChange').onclick();
+  const expected=[inspected(single),['orgPreview',owner,single,stamp,'change',after,{}]];
+  assert.deepEqual(trace,expected);
+  assert.equal($('review').hidden,false);
+  const text=$('reviewText').textContent;
+  await $('cancel').onclick();await $('send').onclick();
+  assert.equal($('review').hidden,true);
+  assert.deepEqual(trace,expected);
+  assert.equal(text,['Обновление существующей встречи',`Ящик организатора: ${owner}`,
+   'Тема: Новая тема','Прежняя тема: Планёрка','Часовой пояс компьютера: America/New_York',
+   `Было: ${new Date(before.start).toLocaleString()} UTC-04:00 — ${new Date(before.end).toLocaleString()} UTC-05:00`,
+   `Будет: ${new Date(after.start).toLocaleString()} UTC-05:00 — ${new Date(after.end).toLocaleString()} UTC-05:00`,
+   `Получатели: ${guest}`,
+   'Внешние адреса: статус неизвестен (список доменов организации не задан).'].join('\n'));
+ }finally{
+  process.env.TZ=previous??originalZone;
+  if(previous===undefined)delete process.env.TZ;
+  assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone,originalZone);
+ }
+});
+
 test('Правка только места в обычной встрече показывает получателей, но не отправляет',async()=>{
- const {$,open,trace,dates}=await harness();
+ const {$,open,trace}=await harness();
  await open(single);
  $('orgLocation').value='';
  await $('orgChange').onclick();
  assert.equal($('review').hidden,false);
  assert.equal($('reviewText').textContent,[`Обновление существующей встречи`,`Ящик организатора: ${owner}`,
-  'Тема: Планёрка',dates(start,end),'Место: Зал → не указано',`Получатели: ${guest}`].join('\n'));
+  'Тема: Планёрка',`Часовой пояс компьютера: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+  expectedRange(start,end),'Место: Зал → не указано',`Получатели: ${guest}`,
+   'Внешние адреса: статус неизвестен (список доменов организации не задан).'].join('\n'));
  assert.equal($('send').textContent,'Отправить обновление всем');
  assert.deepEqual(trace,[inspected(single),['orgPreview',owner,single,stamp,'change',{...old,location:''},{}]]);
 });
 
 test('Отмена для всех требует отдельного подтверждения; повторный клик не отправляет второй запрос',async()=>{
- const {$,open,trace,dates}=await harness();
+ const {$,open,trace}=await harness();
  await open(single);
  assert.equal($('orgCancelBox').hidden,false);
  const reason='Перенос';$('orgReason').value=reason;
@@ -239,7 +384,9 @@ test('Отмена для всех требует отдельного подт�
  assert.deepEqual(trace,[inspected(single),preview]);
  assert.equal($('review').hidden,false);
  assert.equal($('reviewText').textContent,['Отмена встречи для всех участников',`Ящик организатора: ${owner}`,
-  'Тема: Планёрка',dates(start,end),`Причина: ${reason}`,`Получатели: ${guest}`].join('\n'));
+  'Тема: Планёрка',`Часовой пояс компьютера: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+  expectedRange(start,end),`Причина: ${reason}`,`Получатели: ${guest}`,
+   'Внешние адреса: статус неизвестен (список доменов организации не задан).'].join('\n'));
  assert.equal($('send').textContent,'Отменить встречу и уведомить всех');
  await $('cancel').onclick();await $('send').onclick();
  assert.equal($('review').hidden,true);

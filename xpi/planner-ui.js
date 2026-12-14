@@ -1,6 +1,6 @@
 /* Local UI; only the existing confirm button may send an invitation. */
 var PlannerUI=(()=>{
- 'use strict';const role={Organizer:'Организатор',Required:'Обязательный',Optional:'Необязательный',Resource:'Ресурс',Room:'Переговорная'},names=['Свободно','Предварительно','Занято','Нет на месте','Нет данных'],mark=['—','?','×','↗','…'];const knownRooms=new Set();let pick=null,last=null,generation=0,editContext=null,stale=false,manual=false;
+ 'use strict';const role={Organizer:'Организатор',Required:'Обязательный',Optional:'Необязательный',Resource:'Ресурс',Room:'Переговорная'},names=['Свободно','Предварительно','Занято','Нет на месте','Нет данных'],mark=['—','?','×','↗','…'];const knownRooms=new Map();let pick=null,last=null,generation=0,editContext=null,stale=false,manual=false;
  function showGate(){if($('planTimeGate'))$('planTimeGate').hidden=!(stale&&!editContext);}
  function node(tag,value){const e=document.createElement(tag);if(value!==undefined)e.textContent=value;return e;}
  function focusUnclaimed(){return !!document.body&&(!document.activeElement||document.activeElement===document.body);}
@@ -55,16 +55,26 @@ var PlannerUI=(()=>{
  function clearDirectory(){directoryGeneration++;$('directoryHits').replaceChildren();$('directoryMessage').textContent='';}
  function editOwnerChanged(){
   const key=$('owner').value;
+  if(roomOwner!==undefined&&key!==roomOwner)clearRooms(true);
   if(!editContext||key===editOwner)return;
   editOwner=key;clearPlan();clearDirectory();
  }
- function clearResults(){clearPlan();setEdit(null);$('roomHits').replaceChildren();$('roomMessage').textContent='';$('roomGroup').replaceChildren();}
- function resetOwner(){knownRooms.clear();clearResults();stale=false;showGate();$('directoryQuery').value='';$('resources').value='';}
- function addAddress(field,email,name){if(editContext){RosterUI.add(field,email,name,field==='resources');return;}const current=['required','optional','resources'].flatMap(k=>addresses($(k).value)).map(v=>v.toLowerCase());const mail=$('owner').selectedOptions[0]?.textContent?.toLowerCase();if(current.includes(email.toLowerCase())||mail===email.toLowerCase())throw Error('Этот адрес уже указан либо принадлежит организатору.');$(field).value=[...addresses($(field).value),email].join(', ');if(field==='resources'){knownRooms.add(email.toLowerCase());if(!$('location').value.trim())$('location').value=name;}clearPlan(true);tell('Добавлено в черновик: '+email+'. Приглашение не отправлено.');}
+ function clearResults({recheckTime}={}){
+  setEdit(null);
+  if(recheckTime!==undefined)stale=recheckTime;
+  clearPlan();
+ }
+ function resetOwner(){knownRooms.delete($('owner').value);clearResults();stale=false;showGate();$('directoryQuery').value='';$('resources').value='';}
+ function rememberRoom(email){
+  const key=owner();
+  if(!knownRooms.has(key))knownRooms.set(key,new Set());
+  knownRooms.get(key).add(email.toLowerCase());
+ }
+ function addAddress(field,email,name){if(editContext){RosterUI.add(field,email,name,field==='resources');return;}const current=['required','optional','resources'].flatMap(k=>addresses($(k).value)).map(v=>v.toLowerCase());const mail=$('owner').selectedOptions[0]?.textContent?.toLowerCase();if(current.includes(email.toLowerCase())||mail===email.toLowerCase())throw Error('Этот адрес уже указан либо принадлежит организатору.');$(field).value=[...addresses($(field).value),email].join(', ');if(field==='resources'){rememberRoom(email);if(!$('location').value.trim())$('location').value=name;}clearPlan(true);tell('Добавлено в черновик: '+email+'. Приглашение не отправлено.');}
  function directory(){return work(async()=>{
   const key=owner(),q=$('directoryQuery').value,source=directorySource();
   clearDirectory();const gen=directoryGeneration;
-  const current=()=>gen===directoryGeneration&&key===$('owner').value&&source===directorySource();
+  const current=()=>gen===directoryGeneration&&key===$('owner').value&&source===directorySource()&&q===$('directoryQuery').value;
   const message=$('directoryMessage'),name=source==='contacts'?'Мои контакты Exchange':'Корпоративный справочник';
   message.textContent='Поиск…';
   try{
@@ -74,7 +84,8 @@ var PlannerUI=(()=>{
     const li=node('li'),txt=node('span',`${c.name} — ${c.email}${c.department?' · '+c.department:''}${c.job?' · '+c.job:''}${c.kind==='group'?' · список рассылки':''}`);
     li.dataset.email=c.email;li.append(txt);
     for(const [field,title] of [['required','Обязательный'],['optional','Необязательный']]){
-     const b=button(title,async()=>addAddress(field,c.email,c.name));b.dataset.add=field;
+     const b=node('button',title);b.type='button';b.dataset.add=field;
+     b.addEventListener('click',()=>{if(current())return work(async()=>addAddress(field,c.email,c.name));});
      if(c.email===$('owner').selectedOptions[0]?.textContent)b.dataset.unavailable='yes';li.append(b);
     }
     $('directoryHits').append(li);
@@ -84,8 +95,38 @@ var PlannerUI=(()=>{
    if(r.omitted)message.textContent+=' Записи без проверенного SMTP-адреса пропущены.';
   }catch(e){if(!current())return;message.textContent='Не удалось прочитать адресную книгу.';throw e;}
  });}
- async function lists(){const k=owner();$('roomGroup').replaceChildren();$('roomHits').replaceChildren();$('roomMessage').textContent='';const r=await api.roomLists(k);for(const g of r.items){const o=node('option',g.name+' — '+g.email);o.value=g.email;$('roomGroup').append(o);}$('roomMessage').textContent=r.items.length?`Групп: ${r.items.length}. Выберите группу.`:'Exchange не опубликовал группы переговорных. Можно указать известный адрес ресурса вручную.';if(!r.complete)$('roomMessage').textContent+=' Список ограничен первыми 200 группами.';}
- async function rooms(){const k=owner(),g=$('roomGroup').value;$('roomHits').replaceChildren();$('roomMessage').textContent='';if(!g)throw Error('Сначала загрузите и выберите группу переговорных.');const r=await api.roomSearch(k,g);for(const c of r.items){const li=node('li');li.dataset.email=c.email;const b=button('Добавить переговорную',async()=>addAddress('resources',c.email,c.name));li.append(node('span',`${c.name} — ${c.email}`),b);$('roomHits').append(li);}$('roomMessage').textContent=r.items.length?`Переговорных: ${r.items.length}.`:'В группе нет переговорных с SMTP-адресом.';if(!r.complete)$('roomMessage').textContent+=' Показаны первые 200.';}
+ let roomGeneration=0,roomOwner;
+ function clearRooms(groups=false){
+  roomGeneration++;
+  if(groups){roomOwner=undefined;$('roomGroup').replaceChildren();}
+  $('roomHits').replaceChildren();$('roomMessage').textContent='';
+ }
+ async function requestRooms(listing){
+  const key=owner();
+  clearRooms(listing);
+  roomOwner=key;
+  const gen=roomGeneration,group=$('roomGroup').value,message=$('roomMessage');
+  const current=()=>gen===roomGeneration&&key===$('owner').value&&group===$('roomGroup').value;
+  if(!listing&&!group)throw Error('Сначала загрузите и выберите группу переговорных.');
+  let r;
+  try{r=await (listing?api.roomLists(key):api.roomSearch(key,group));}
+  catch(e){if(current())throw e;return;}
+  if(!current())return;
+  if(listing){
+   for(const g of r.items){const o=node('option',g.name+' — '+g.email);o.value=g.email;$('roomGroup').append(o);}
+   message.textContent=r.items.length?`Групп: ${r.items.length}. Выберите группу.`:'Exchange не опубликовал группы переговорных. Можно указать известный адрес ресурса вручную.';
+   if(!r.complete)message.textContent+=' Список ограничен первыми 200 группами.';
+   return;
+  }
+  for(const c of r.items){
+   const li=node('li');li.dataset.email=c.email;
+   const b=node('button','Добавить переговорную');b.type='button';
+   b.addEventListener('click',()=>{if(current())return work(async()=>addAddress('resources',c.email,c.name));});
+   li.append(node('span',`${c.name} — ${c.email}`),b);$('roomHits').append(li);
+  }
+  message.textContent=r.items.length?`Переговорных: ${r.items.length}.`:'В группе нет переговорных с SMTP-адресом.';
+  if(!r.complete)message.textContent+=' Показаны первые 200.';
+ }
  const clock=d=>new Date(d).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});function wallState(wall,ms,fmt){if(typeof wall!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(wall)||!Number.isFinite(ms))return 'invalid';if(fmt(new Date(ms))!==wall)return 'invalid';for(const d of [1800000,3600000,7200000])for(const s of [-1,1])if(fmt(new Date(ms+s*d))===wall)return 'ambiguous';return 'ok';}
  function localTime(v){const d=new Date(v);if(!v||!Number.isFinite(d.getTime())||formatLocal(d)!==v)throw Error('Недопустимое местное время. Проверьте дату и время перехода часов.');if(wallState(v,d.getTime(),formatLocal)==='ambiguous')throw Error('Это местное время встречается дважды при переводе часов. Укажите время до или после повторяющегося часа — иначе встреча может попасть на час раньше или позже.');return d.toISOString();}
  function zoneNote(start,end,timeZone){
@@ -102,9 +143,9 @@ var PlannerUI=(()=>{
   return first===last?from:`${from} → ${label(last)} · В интервале переход на летнее/зимнее время`;
  }
  function rosterCount(key,p){const set=new Set();const add=v=>{const s=String(v==null?'':v).trim();if(s)set.add(s.toLowerCase());};add(key);for(const f of ['required','optional','resources'])for(const a of (p&&p[f])||[])add(a);return set.size;}
- function setEdit(ctx){clearPlan();editContext=ctx;editOwner=ctx?$('owner').value:undefined;(ctx?$('orgAddressHost'):$('addressPickersHome')).append($('addressPickers'));clearDirectory();for(const n of ['roomHits','roomGroup'])$(n).replaceChildren();$('roomMessage').textContent='';$('directoryQuery').value='';$('directoryPanel').open=true;$('roomsPanel').open=false;(ctx?$('orgPlannerHost'):$('plannerHome')).append($('plannerPanel'));$('plannerPanel').open=true;$('planDate').value='';defaults();showGate();if(ctx)bindPreview($('orgChange'),'onclick');}
+ function setEdit(ctx){clearPlan();editContext=ctx;editOwner=ctx?$('owner').value:undefined;(ctx?$('orgAddressHost'):$('addressPickersHome')).append($('addressPickers'));clearDirectory();clearRooms(true);$('directoryQuery').value='';$('directoryPanel').open=true;$('roomsPanel').open=false;(ctx?$('orgPlannerHost'):$('plannerHome')).append($('plannerPanel'));$('plannerPanel').open=true;$('planDate').value='';defaults();showGate();if(ctx)bindPreview($('orgChange'),'onclick');}
  function inputTimes(){return editContext?[$('orgStart'),$('orgEnd')]:[$('start'),$('end')];}
- function inputs(){const day=$('planDate').value;return {start:localTime(day+'T'+$('planFrom').value),end:localTime(day+'T'+$('planUntil').value),duration:Number($('planDuration').value),required:editContext?RosterUI.list('Required'):addresses($('required').value),optional:editContext?RosterUI.list('Optional'):addresses($('optional').value),resources:editContext?RosterUI.list('Resource'):addresses($('resources').value),rooms:editContext?RosterUI.rooms():addresses($('resources').value).map(x=>x.toLowerCase()).filter(x=>knownRooms.has(x)),includeOptional:$('includeOptional').checked};}
+ function inputs(){const day=$('planDate').value;return {start:localTime(day+'T'+$('planFrom').value),end:localTime(day+'T'+$('planUntil').value),duration:Number($('planDuration').value),required:editContext?RosterUI.list('Required'):addresses($('required').value),optional:editContext?RosterUI.list('Optional'):addresses($('optional').value),resources:editContext?RosterUI.list('Resource'):addresses($('resources').value),rooms:editContext?RosterUI.rooms():addresses($('resources').value).map(x=>x.toLowerCase()).filter(x=>knownRooms.get($('owner').value)?.has(x)),includeOptional:$('includeOptional').checked};}
  function defaults(){const [start,end]=inputTimes();if(!$('planDate').value)$('planDate').value=start.value.slice(0,10)||formatLocal(new Date()).slice(0,10);const diff=(new Date(end.value)-new Date(start.value))/60000;if(!last&&Number.isInteger(diff)&&diff>=1&&diff<=480)$('planDuration').value=diff;}
  function reveal(buttons,active,focus=false){
   for(const b of buttons)b.tabIndex=b===active?0:-1;
@@ -217,6 +258,32 @@ var PlannerUI=(()=>{
   else{message.tabIndex=-1;message.focus();}
  }
 
+ const workDays=['Вс','Пн','Вт','Ср','Чт','Пт','Сб'];
+ function validPeriod(period){
+  const days=period?.days,clock=value=>typeof value==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+  return Array.isArray(days)&&days.length>0&&days.length<=7&&new Set(days).size===days.length&&
+   [...days].every(d=>Number.isInteger(d)&&d>=0&&d<7)&&clock(period.start)&&
+   (clock(period.end)||period.end==='24:00')&&period.start<period.end;
+ }
+ function hoursStatus(periods,slot){
+  const id=periods[0].timeZone,unknown=' — не удалось сопоставить выбранное время с графиком';
+  // Правила Exchange не всегда задают идентификатор Intl. Не подставляем пояс компьютера.
+  if(!id||typeof id!=='string'||periods.some(p=>p.timeZone!==id))return unknown;
+  const timeZone=typeof EwsZones!=='undefined'&&Object.hasOwn(EwsZones,id)?EwsZones[id]:id;
+  try{
+   const fmt=new Intl.DateTimeFormat('en-GB',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+   const parts=value=>Object.fromEntries(fmt.formatToParts(new Date(value)).map(p=>[p.type,p.value]));
+   const a=parts(slot.start),b=parts(slot.end),from=`${a.hour}:${a.minute}`;
+   const date=p=>Date.UTC(+p.year,+p.month-1,+p.day);
+   const minutes=p=>Number(p.hour)*60+Number(p.minute);
+   const day=date(a),delta=date(b)-day,elapsed=Date.parse(slot.end)-Date.parse(slot.start);
+   // Не делаем вывод при переводе часов. Ровно полночь — исключающий конец прошлого дня.
+   if(elapsed<=0||elapsed!==delta+(minutes(b)-minutes(a))*60000)return unknown;
+   if(delta!==0&&(delta!==86400000||minutes(b)!==0))return unknown;
+   const to=delta?'24:00':`${b.hour}:${b.minute}`,weekday=new Date(day).getUTCDay();
+   return periods.some(p=>p.days.includes(weekday)&&p.start<=from&&to<=p.end)?' — в рабочих часах':' — вне рабочих часов';
+  }catch(e){if(e instanceof RangeError)return unknown;throw e;}
+ }
  async function checkHours(){
   const button=$('planHours'),box=$('planHoursRows'),focused=document.activeElement===button;
   const gen=generation,key=$('owner').value;
@@ -229,19 +296,14 @@ var PlannerUI=(()=>{
    const recipients=[$('owner').selectedOptions[0]?.textContent,...p.required,...p.optional,...p.resources];
    const r=await api.availability(k,p,true);
    if(!current())return;
-   let from,to;
-   if(pick){
-    const start=formatLocal(new Date(pick.v.start)),end=formatLocal(new Date(pick.v.end));
-    from=start.slice(11);
-    if(start.slice(0,10)===end.slice(0,10))to=end.slice(11);
-   }
+   if(!Array.isArray(r?.rows)||!r.rows.length){report('Нет данных о рабочих часах.');return;}
    box.replaceChildren(...r.rows.map((row,i)=>{
-    const working=row?.working,periods=Array.isArray(working)?working:working?[working]:[];
-    // Сравниваем местные часы: весь слот должен поместиться в один период.
-    const hours=periods.map(({start,end})=>`${start}–${end}`).join(', ');
-    const inside=pick&&to&&from<to&&periods.some(({start,end})=>start<=from&&to<=end);
-    const status=pick&&hours?(inside?' — в рабочих часах':` — вне рабочих часов (${hours})`):'';
-    return node('div',`${row?.email||recipients[i]?.trim().toLowerCase()||'адресат без адреса'} — ${hours||'нет данных о рабочих часах'}${status}`);
+    const working=row?.working,periods=Array.isArray(working)?working:[working];
+    const address=row?.email||recipients[i]?.trim().toLowerCase()||'адресат без адреса';
+    if(!periods.length||![...periods].every(validPeriod))return node('div',`${address} — нет данных о рабочих часах`);
+    const hours=periods.map(({days,start,end})=>`${days.map(d=>workDays[d]).join(', ')} ${start}–${end}`).join('; ');
+    const status=pick?hoursStatus(periods,pick.v):'';
+    return node('div',`${address} — ${hours} (местное время участника)${status}`);
    }));
    report('Часы показаны, это не бронирование — приглашение не отправлено.');
   },report);
@@ -302,7 +364,7 @@ var PlannerUI=(()=>{
   document.addEventListener?.('click',refreshPreviewBinding,true);
   $('owner').addEventListener('change',editOwnerChanged);
   const hours=$('planHours');if(hours)hours.onclick=checkHours;
-  $('directoryFind').onclick=directory;$('directoryQuery').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();directory();}};$('directoryQuery').oninput=clearDirectory;if($('directorySourceGal')&&$('directorySourceContacts'))$('directorySourceGal').onchange=$('directorySourceContacts').onchange=clearDirectory;$('roomLoad').onclick=()=>work(lists);$('roomFind').onclick=()=>work(rooms);$('roomGroup').onchange=()=>{$('roomHits').replaceChildren();$('roomMessage').textContent='';};$('planCheck').onclick=check;$('plannerPanel').addEventListener('toggle',planToggle);for(const id of ['required','optional','resources','planDate','planFrom','planUntil','planDuration','includeOptional','start','end'])$(id).addEventListener('input',planInput);bindDayControls($('planDate'));$('planManualTime').onclick=()=>work(async()=>{stale=false;manual=true;showGate();if(!pick)hideSelection();$('planMessage').textContent='Время будет использовано без проверки занятости. Приглашение не отправлено.';});}
+  $('directoryFind').onclick=directory;$('directoryQuery').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();directory();}};$('directoryQuery').oninput=clearDirectory;if($('directorySourceGal')&&$('directorySourceContacts'))$('directorySourceGal').onchange=$('directorySourceContacts').onchange=clearDirectory;$('roomLoad').onclick=()=>work(()=>requestRooms(true));$('roomFind').onclick=()=>work(()=>requestRooms(false));$('roomGroup').onchange=()=>clearRooms();$('planCheck').onclick=check;$('plannerPanel').addEventListener('toggle',planToggle);for(const id of ['required','optional','resources','planDate','planFrom','planUntil','planDuration','includeOptional','start','end'])$(id).addEventListener('input',planInput);bindDayControls($('planDate'));$('planManualTime').onclick=()=>work(async()=>{if(!stale&&!pick)return;stale=false;manual=true;showGate();if(!pick)hideSelection();$('planMessage').textContent='Время будет использовано без проверки занятости. Приглашение не отправлено.';});}
  function guard(){return pick?{spec:pick.p,optionalConflicts:[...pick.v.optionalConflicts]}:null;}
  return {bind,clearResults,resetOwner,invalidate:clearPlan,guard,stale:()=>stale,manual:()=>manual,setEdit,wallState,zoneNote};
 })();

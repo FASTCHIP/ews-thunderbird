@@ -10,7 +10,7 @@ function harness(opts={}){
   const calls={personalCreate:0,meetCreate:0,plannedCreate:0,meetConfirm:0,meetList:0};
   const pview=(key,v)=>({kind:'personal',owner:key,subject:v.subject,start:v.start,end:v.end,allDay:v.allDay,busy:v.busy,sensitivity:v.sensitivity,location:v.location,reminder:v.reminder===undefined?{set:false,minutes:0}:{set:true,minutes:v.reminder},categories:[...(v.categories||[])],body:v.body||'',token:'tok-p'});
   const api={inspect:async()=>({cfg:{endpoint:'https://mail.dept.invalid/EWS/Exchange.asmx',domains:['dept.invalid'],auth:'system'},calendars:[{key:'a@dept.invalid',mail:'a@dept.invalid'},{key:'b@dept.invalid',mail:'b@dept.invalid'}]}),
-    personalCreate:async(k,v)=>{calls.personalCreate++;last.input={key:k,input:v};last.seen.push({key:k,input:v});if(opts.personalCreate)return opts.personalCreate(k,v);return pview(k,v)},
+    personalCreate:async(k,v)=>{calls.personalCreate++;last.input={key:k,input:v};last.seen.push({key:k,input:v});if(opts.personalCreate)return opts.personalCreate(k,v);return pview(k,{...v,body:opts.previewBody??v.body})},
     meetCreate:async(k,v)=>{calls.meetCreate++;return{kind:'create',owner:k,subject:v.subject,start:v.start,end:v.end,required:v.required,optional:v.optional,body:v.body,recipients:[...v.required,...v.optional],token:'tok-1'}},
     plannedCreate:async(k,v)=>{calls.plannedCreate++;return{kind:'create',owner:k,subject:v.subject,start:v.start,end:v.end,required:v.required,optional:v.optional,body:v.body,recipients:[...v.required,...v.optional],token:'tok-2'}},
     availability:async(k,p)=>({rows:[],choices:[{index:0,start:p.start,end:p.end,optionalConflicts:[]}]}),
@@ -25,8 +25,97 @@ function harness(opts={}){
   const setup=async(owner='a@dept.invalid')=>{$('owner').value=owner;$('start').value='2030-01-15T09:00';$('end').value='2030-01-15T10:00';$('planDate').value='2030-01-15';$('planFrom').value='09:00';$('planUntil').value='10:00';$('planDuration').value='60';await tick();};
   const personal=async(fields={})=>{$('tabPersonal').onclick();await tick();$('pSubject').value='Личное';$('pStart').value='2030-01-15T09:00';$('pEnd').value='2030-01-15T10:00';for(const [k,v] of Object.entries(fields))$(k).value=v;};
   const preview=async(fields={})=>{await personal(fields);$('personalForm').onsubmit({preventDefault(){}});await tick();};
-  return{$,calls,api,setup,preview,personal,last,OrganizerUI};
+  return{$,calls,api,setup,preview,personal,last,OrganizerUI,document};
 }
+const draft={pSubject:'Консультация',pLocation:'Кабинет',pBody:'Заметка',pReminder:'15',pCategories:'Проект',
+  pStart:'2030-01-15T11:30',pEnd:'2030-01-15T12:45',pBusy:'OOF',pSensitivity:'Private'};
+async function keyboardForm(opts){
+  const h=harness(opts),{$,document}=h,focus=[];
+  const fields=Object.keys(draft).map($),buttons=['pPreview','send','cancel'].map($);
+  document.body=document.createElement('body');document.activeElement=document.body;
+  document.querySelectorAll=s=>s==='button'?buttons:s==='#controls input,#controls select,#controls textarea'?fields:[];
+  for(const field of [...fields,...buttons]){
+    let disabled=field.disabled;
+    Object.defineProperty(field,'disabled',{get:()=>disabled,set(value){
+      disabled=!!value;
+      if(disabled&&document.activeElement===field)document.activeElement=document.body;
+    }});
+  }
+  const values=()=>Object.fromEntries(Object.keys(draft).map(id=>[id,$(id).value]));
+  for(const id of ['reviewHeading','send','cancel','pPreview']){
+    const target=$(id);
+    target.focus=()=>{
+      const form=!$('controls').hidden&&!$('personalForm').hidden;
+      const visible=!target.hidden&&(id==='pPreview'?form:!$('review').hidden);
+      focus.push({id,visible,form,review:!$('review').hidden,controlsHidden:$('controls').hidden,
+        unlocked:[...fields,...buttons].every(e=>!e.disabled),summary:$('reviewText').textContent,
+        label:$('send').textContent,values:values()});
+      if(visible&&!target.disabled)document.activeElement=target;
+    };
+  }
+  await h.setup();await h.personal(draft);
+  const form=$('personalForm');
+  function enter(){
+    // Неявная отправка по Enter: фокус остаётся в поле до блокировки формы.
+    assert.equal($('pSubject').disabled,false);assert.equal($('pPreview').disabled,false);
+    document.activeElement=$('pSubject');
+    let prevented=false;
+    const result=form.onsubmit({target:form,currentTarget:form,submitter:$('pPreview'),preventDefault(){prevented=true}});
+    assert.equal(prevented,true);assert.ok([...fields,...buttons].every(e=>e.disabled));
+    assert.equal(document.activeElement,document.body);
+    return result;
+  }
+  return {...h,enter,focus,values};
+}
+function onlyPreview({calls}){
+  assert.equal(calls.personalCreate,1);assert.equal(calls.meetConfirm,0);
+  assert.equal(calls.meetCreate,0);assert.equal(calls.plannedCreate,0);
+}
+test('Enter: фокус один раз на заголовке готовой сводки после разблокировки, не на отправке',async()=>{
+  const h=await keyboardForm(),{$,api,focus,document}=h,create=api.personalCreate;
+  // Строка вложений добавляется после основной части сводки.
+  api.personalCreate=async(...args)=>({...await create(...args),attachments:{count:1,names:['План.txt'],bytes:12}});
+  await h.enter();await tick();onlyPreview(h);
+  assert.deepEqual(focus.map(e=>e.id),['reviewHeading']);
+  const [at]=focus;
+  assert.ok(at.visible&&at.controlsHidden&&at.unlocked);assert.equal(at.label,'Создать событие');
+  assert.equal(at.summary,$('reviewText').textContent);
+  assert.match(at.summary,/Приглашения не отправляются.*\nТема: Консультация/);
+  assert.match(at.summary,/Описание: Заметка\nВложения \(1\): План\.txt/);
+  assert.equal(document.activeElement,$('reviewHeading'));
+});
+test('Назад после Enter: фокус на доступной кнопке проверки восстановленной формы',async()=>{
+  const h=await keyboardForm(),{$,document,focus}=h;
+  await h.enter();await tick();
+  assert.equal($('review').hidden,false);assert.equal($('cancel').disabled,false);
+  assert.ok(focus.every(e=>e.id==='reviewHeading'));
+  document.activeElement=$('cancel');const before=focus.length;
+  $('cancel').onclick();await tick();onlyPreview(h);
+  assert.deepEqual(focus.slice(before).map(e=>e.id),['pPreview']);
+  const at=focus[before];
+  assert.ok(at.visible&&at.form&&at.unlocked&&!at.review);assert.deepEqual(at.values,draft);
+  assert.equal(document.activeElement,$('pPreview'));assert.equal($('pPreview').disabled,false);
+  assert.equal($('controls').hidden,false);assert.equal($('personalForm').hidden,false);
+  assert.equal($('review').hidden,true);assert.deepEqual(h.values(),draft);
+});
+test('Enter: поздняя успешная сводка не забирает фокус со ссылки настроек',async()=>{
+  const h=await keyboardForm(),{$,api,document}=h,create=api.personalCreate;
+  let release;const gate=new Promise(resolve=>{release=resolve});
+  api.personalCreate=async(...args)=>{const result=await create(...args);await gate;return result};
+  const pending=h.enter();await tick();onlyPreview(h);
+  assert.equal($('review').hidden,true);assert.equal($('pPreview').disabled,true);
+  const link=document.createElement('a');document.activeElement=link;
+  release();await pending;await tick();onlyPreview(h);
+  assert.equal($('review').hidden,false);assert.match($('reviewText').textContent,/Тема: Консультация/);
+  assert.equal($('send').disabled,false);assert.deepEqual(h.focus,[]);assert.equal(document.activeElement,link);
+});
+test('Enter: отказ API не переводит фокус на заголовок или кнопки',async()=>{
+  const h=await keyboardForm({personalCreate:async()=>{throw Error('Отказ API')}}),{$}=h;
+  await h.enter();await tick();onlyPreview(h);
+  assert.match($('status').textContent,/Отказ API/);assert.equal($('review').hidden,true);
+  assert.equal($('controls').hidden,false);assert.equal($('personalForm').hidden,false);
+  assert.equal($('pPreview').disabled,false);assert.deepEqual(h.focus,[]);
+});
 test('вкладка «Личное событие» показывает свою форму и прячет остальные',async()=>{
   const h=harness();await h.setup();await h.personal();
   assert.equal(h.$('personalForm').hidden,false);assert.equal(h.$('newForm').hidden,true);
@@ -40,7 +129,10 @@ test('предпросмотр личного события ничего не �
   const i=h.last.input;assert.equal(i.key,'a@dept.invalid');
   assert.equal(i.input.subject,'Личное');
   for(const k of ['required','optional','resources'])assert.ok(!(k in i.input),'поля участников нет: '+k);
-  assert.match(i.input.start,/^2030-01-15T\d\d:00:00\.000Z$/);assert.ok(Date.parse(i.input.end)>Date.parse(i.input.start));
+  // Ввод местный: в UTC могут измениться и минуты, и календарный день.
+  assert.equal(i.input.start,new Date(2030,0,15,9,0).toISOString());
+  assert.equal(i.input.end,new Date(2030,0,15,10,0).toISOString());
+  assert.ok(Date.parse(i.input.end)>Date.parse(i.input.start));
   assert.equal(i.input.allDay,false);assert.equal(i.input.busy,'Busy');assert.equal(i.input.sensitivity,'Normal');
   assert.ok(!('reminder' in i.input),'пустое напоминание не передаётся');
 });
@@ -52,6 +144,51 @@ test('сводка личного события говорит об отсут�
   assert.ok(!lines.some(l=>l.startsWith('Ресурсы')),'ресурсов в сводке нет');
   assert.ok(lines.some(l=>l==='Тема: Личное'),t);
   assert.equal(h.$('send').textContent,'Создать событие');assert.equal(h.$('review').hidden,false);
+});
+async function bodyPreview(previewBody){
+  const h=harness({previewBody}),pBody='Исходный текст формы';
+  await h.setup();await h.preview({pBody});
+  assert.equal(h.calls.personalCreate,1);assert.equal(h.last.input.input.body,pBody);
+  assert.equal(h.$('review').hidden,false);assert.equal(h.calls.meetConfirm,0);
+  assert.ok(!h.$('reviewText').textContent.includes(pBody));
+  return h;
+}
+function noDisclosure(h){
+  assert.equal(h.$('reviewBody').hidden,true);
+  assert.equal(h.$('reviewBody').open,false);
+  assert.equal(h.$('reviewBodyText').textContent,'');
+}
+const prefix199='📅 <b>Текст</b>\nСтрока & ещё'.padEnd(199,'я'),prefix200=prefix199+'Ю';
+const longBody=(prefix200+'\n\n<i>Не разметка</i> & текст\n').padEnd(15999,'л')+'!';
+function exactBody(h,body){
+  assert.ok(h.$('reviewBodyText').textContent===body,'полный текст ответа API без изменений');
+}
+for(const [name,body,inline] of [
+  ['пустое','',null],['только пробелы',' \n\t ',null],['короткое','Заметка','Заметка'],
+  ['200 единиц UTF-16',prefix200,prefix200],
+  ['201 единица UTF-16',prefix200+'!',prefix200+'…'],
+  ['201 единица UTF-16, пара на границе',prefix199+'📅',prefix199+'…'],
+  ['16000 единиц UTF-16',longBody,prefix200+'…'],
+  ['16000 единиц UTF-16, пара на границе',prefix199+'📅'+longBody.slice(201),prefix199+'…']
+])test('описание личного события из ответа API: '+name,async()=>{
+  const h=await bodyPreview(body),summary=h.$('reviewText').textContent;
+  if(inline===null)assert.ok(!summary.includes('Описание:'));
+  else assert.deepEqual(summary.split('\nОписание: ').slice(1),[inline]);
+  if(body.length<=200)return noDisclosure(h);
+  assert.equal(h.$('reviewBody').hidden,false);
+  assert.equal(h.$('reviewBody').open,false);
+  exactBody(h,body);
+});
+for(const confirm of [false,true])test('полное описание очищается: '+(confirm?'подтверждение':'отмена'),async()=>{
+  const h=await bodyPreview(longBody),details=h.$('reviewBody');
+  details.open=true;details.ontoggle?.({target:details});await tick();
+  assert.equal(h.calls.meetConfirm,0,'раскрытие описания не подтверждает событие');
+  assert.equal(details.hidden,false);exactBody(h,longBody);
+  if(confirm){h.$('send').onclick();h.$('send').onclick();}
+  else h.$('cancel').onclick();
+  await tick();assert.equal(h.calls.meetConfirm,confirm?1:0);
+  assert.equal(h.$('review').hidden,true);noDisclosure(h);
+  assert.equal(h.$('reviewText').textContent,'');
 });
 test('подтверждение создаёт событие, очищает форму и не отправляет повторно',async()=>{
   const h=harness();await h.setup();await h.preview();

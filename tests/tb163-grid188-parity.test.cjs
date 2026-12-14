@@ -189,8 +189,13 @@ async function open(version,mail){
   assert.deepEqual(h.calls[1].result?.source,mailSource);
   assert.equal(Object.hasOwn(h.calls[1].result.info,'allDay'),false);
   assert.equal($('replyPanel').hidden,false);
+  const offsets=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'});
+  function local(value){
+   const date=new Date(value),name=offsets.formatToParts(date).find(p=>p.type==='timeZoneName').value;
+   return `${date.toLocaleString()} ${name==='GMT'?'UTC+00:00':name.replace(/^GMT/,'UTC')}`;
+  }
   assert.deepEqual($('details').textContent.split('\n'),[mailSubject,`Организатор: ${sender}`,
-   `${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()}`,`Отвечает: ${owner}`,note]);
+   `${local(start)} — ${local(end)} (часовой пояс компьютера: ${offsets.resolvedOptions().timeZone})`,`Отвечает: ${owner}`,note]);
   assert.deepEqual($('verbs').children.map(b=>b.dataset.action),actions);
  }else{
   await $('tabOrg').onclick();
@@ -314,7 +319,7 @@ for(const version of stable)for(const mail of [true,false]){
 test('Публичные методы и события всех четырёх версий совпадают со схемой',()=>{
  const {functions,events}=JSON.parse(read('schema.json')).find(ns=>ns.namespace==='ewsReader');
  const methods=functions.map(f=>f.name).sort(),eventNames=events.map(e=>e.name).sort();
- assert.equal(methods.length,38,'В grid188 не добавлялись публичные методы');
+ assert.equal(methods.length,40,'С учётом personalList и personalInspect');
  assert.deepEqual(eventNames,['onBindingsChanged']);
  for(const version of [...stable,...beta]){
   const {reader,events}=boot(version),keys=Reflect.ownKeys(reader);

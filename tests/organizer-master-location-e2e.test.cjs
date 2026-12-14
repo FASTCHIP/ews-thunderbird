@@ -90,7 +90,11 @@ async function harness(){
    assert.equal(b,binding);const token=String(soap.push({op,xml}));
    responses.set(token,exchange(op,xml));return token;
   }};
- const context=vm.createContext({$,document,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const context=vm.createContext({$,document,work:fn=>fn(),localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const note=/^function externalNote\(v\)\{[\s\S]*?^\}$/m.exec(source('meetings.js'));
+ assert.ok(note,'В meetings.js не найдена функция externalNote');
+ context.knownDomains=new Set(['dept.invalid']);
+ vm.runInContext(note[0],context,{filename:'xpi/meetings.js'});
  for(const name of ['zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller','organizer-controller','organizer-ui']){
   vm.runInContext(source(name+'.js'),context,{filename:`xpi/${name}.js`});
  }
@@ -116,6 +120,10 @@ async function harness(){
 
 const named=(calls,name)=>calls.filter(([method])=>method===name);
 const about=$=>$('orgAbout').textContent.split('\n');
+function assertSilentPreview($){
+ const lines=$('orgMasterMessage').textContent.split('\n');
+ assert.deepEqual(lines.filter(line=>line.startsWith('Внешн')),['Внешние адреса: получателей нет.']);
+}
 
 test('Правка только места мастера отправляет один UpdateItem и переоткрывает карточку со свежим штампом',async()=>{
  const {$,soap,calls,results,draft,click}=await harness();
@@ -131,6 +139,7 @@ test('Правка только места мастера отправляет �
  assert.equal($(confirmBtn).hidden,false);
  assert.equal($(confirmBtn).disabled,false);
  assert.deepEqual(updateRequests(soap),[]);
+ assertSilentPreview($);
 
  const firstCall=calls.length;
  await click(confirmBtn);
@@ -166,6 +175,7 @@ test('Правка только места мастера отправляет �
  assert.deepEqual(named(calls,'orgMasterPreview').at(-1),['orgMasterPreview',key,masterId,fresh,{audience,location:oldLocation}]);
  assert.equal(results.orgMasterPreview.old.location,newLocation);
  assert.equal(updateRequests(soap).length,1);
+ assertSilentPreview($);
 });
 
 test('То же место отклоняется как NoChange, подтверждение не отправляет UpdateItem',async()=>{

@@ -195,6 +195,16 @@ async function checkNavigation(via,ui){
  assert.deepEqual(h.snapshot(),{hidden:true,token:null});
  assert.equal($('reviewText').textContent,'');
  assert.equal($('status').textContent,'');
+ if(via!=='reset'){
+  // Токен уже отозван, но неотправленная причина всё ещё принадлежит исходному ящику.
+  assert.equal($('switchNotice').hidden,false);
+  assert.equal($('orgPanel').hidden,false);assert.equal($('owner').value,owner);
+  assert.equal($('orgReason').value,reason);
+  assert.deepEqual(h.calls,[...setup,previewArgs(h,reason)]);
+  await $('switchConfirm').onclick();
+  assert.equal($('switchNotice').hidden,true);assert.equal($('orgReason').value,'');
+  assert.deepEqual(h.snapshot(),{hidden:true,token:null});
+ }
  if(via==='tab')assert.equal($('newForm').hidden,false);
  if(via==='owner'){
   assert.equal($('owner').value,other);
@@ -276,7 +286,7 @@ test('Пустая причина: #reviewText и #status содержат од�
  const summary=$('reviewText').textContent;
  assert.equal(summary,$('status').textContent);
  assert.ok(summary.startsWith(`${announcement}\nОтмена встречи для всех участников\n`));
- assert.ok(summary.endsWith(`\nПричина: не указана\nПолучатели: ${guest}`));
+ assert.ok(summary.endsWith(`\nПричина: не указана\nПолучатели: ${guest}\nВнешние адреса: статус неизвестен (список доменов организации не задан).`));
 });
 
 for(const [noTell,noStatus] of [[true,false],[false,true],[true,true]]){
@@ -320,12 +330,11 @@ test('Контроль: без beforeNavigation первая очистка на
 });
 
 test('Контроль: без защиты повторное нажатие даёт 2 orgPreview вместо 1',async()=>{
- const ui=replaceOnce(organizer,"   if(cancelReviewOpen())return;\n   return run(async()=>{",
-  "   return run(async()=>{");
+ const ui=replaceOnce(organizer,'   if(singleReviewOpen())return;','');
  await assert.rejects(checkRepeat(ui),assertion(repeatCount,[2,0,0],[1,0,0]));
 });
 
-test('Контроль: reset без closeCancelReview оставляет сводку и токен',async()=>{
- const ui=replaceOnce(organizer,"  if(closeCancelReview()){\n   say('');\n   if(typeof lock==='function'&&!busy)lock(false);\n  }\n",'');
+test('Контроль: reset без closeSingleReview оставляет сводку и токен',async()=>{
+ const ui=replaceOnce(organizer,"  if(closeSingleReview())say('');\n",'');
  await assert.rejects(checkNavigation('reset',ui),assertion(resetCloses,{hidden:false,token},{hidden:true,token:null}));
 });

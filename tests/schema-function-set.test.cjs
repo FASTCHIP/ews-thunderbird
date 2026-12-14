@@ -5,7 +5,7 @@ const {readFileSync} = require('node:fs');
 const EXPECTED_FUNCTIONS = new Set([
   'start', 'inspect', 'clearCache', 'localInventory', 'forgetLocal', 'forgetOrphan',
   'configure', 'refresh', 'signIn', 'meetList', 'meetInspect', 'meetAttachment',
-  'meetAttachmentMail', 'meetMail', 'meetProposalMail', 'meetCreate', 'personalCreate',
+  'meetAttachmentMail', 'meetMail', 'meetProposalMail', 'meetCreate', 'personalList', 'personalInspect', 'personalCreate',
   'meetReply', 'meetConfirm', 'meetContext', 'directorySearch', 'nativeDirectorySearch',
   'roomLists', 'roomSearch', 'availability', 'plannedCreate', 'orgList', 'orgInspect',
   'orgMasterPreview', 'orgMasterConfirm', 'orgProposalPreview', 'orgRecover', 'orgPreview', 'occPreview', 'occCancelPreview',
@@ -44,9 +44,9 @@ test('Набор функций ewsReader точно совпадает с эт�
   assertFunctionSet(functionNames(schema));
 });
 
-test('В схеме 38 функций, в том числе оба метода чтения вложений', () => {
+test('В схеме 40 функций, в том числе оба метода чтения вложений', () => {
   const names = functionNames(schema);
-  assert.equal(names.length, 38, 'Количество функций ewsReader');
+  assert.equal(names.length, 40, 'Количество функций ewsReader');
   assert.ok(names.includes('meetAttachment'), 'В схеме нет meetAttachment');
   assert.ok(names.includes('meetAttachmentMail'), 'В схеме нет meetAttachmentMail');
 });

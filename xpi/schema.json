@@ -173,6 +173,12 @@
           {
             "name": "key",
             "type": "string"
+          },
+          {
+            "name": "withCoverage",
+            "type": "boolean",
+            "optional": true,
+            "default": false
           }
         ]
       },
@@ -277,6 +283,38 @@
             "additionalProperties": {
               "type": "any"
             }
+          }
+        ]
+      },
+      {
+        "name": "personalList",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "withCoverage",
+            "default": false,
+            "type": "boolean",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "personalInspect",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
           }
         ]
       },

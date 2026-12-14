@@ -140,7 +140,8 @@ test('Третий аргумент: true; один запрос через work
   assert.deepEqual(calls,[[key,spec,true]]);
  }finally{release();await pending;}
  assert.equal(document.activeElement,button);
- assert.deepEqual(rows(h),[`${organizer} — 09:00–18:00`,`${required[0]} — 08:00–12:00, 13:00–17:00`,
+ assert.deepEqual(rows(h),[`${organizer} — Пн, Вт, Ср, Чт, Пт 09:00–18:00 (местное время участника)`,
+  `${required[0]} — Пн, Вт, Ср, Чт, Пт 08:00–12:00; Пн, Вт, Ср, Чт, Пт 13:00–17:00 (местное время участника)`,
   `${required[1]} — ${noData}`,`${optional[0]} — ${noData}`,`${resources[0]} — ${noData}`]);
  assert.equal($('planMessage').textContent,notice);
  assert.equal($('timeline').children.length,0);assert.equal(h.ctx.PlannerUI.guard(),null);

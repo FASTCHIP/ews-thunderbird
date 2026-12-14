@@ -62,9 +62,11 @@ function setup({start='10:00',end='10:30',working=workday,hold}={}){
   }};
 }
 
+const weekdays='Пн, Вт, Ср, Чт, Пт',localLabel='(местное время участника)';
+const regular=`${email} — ${weekdays} 09:00–18:00 ${localLabel}`;
 test('Выбранный слот 10:00–10:30 — в рабочих часах',async()=>{
  const h=setup();await h.choose();const guard=h.ui.guard();await h.hours();
- assert.deepEqual(h.rows(),[`${email} — 09:00–18:00 — в рабочих часах`]);
+ assert.deepEqual(h.rows(),[`${regular} — в рабочих часах`]);
  assert.deepEqual(h.ui.guard(),guard);
 });
 
@@ -76,7 +78,8 @@ test('Вне рабочих часов: вечер, перерыв и выход
   ['17:45','18:15',workday,'09:00–18:00'],
  ]){
   const h=setup({start,end,working});await h.choose();await h.hours();
-  assert.deepEqual(h.rows(),[`${email} — ${hours} — вне рабочих часов (${hours})`],`${start}–${end}`);
+  const intervals=hours.split(', ').map(range=>`${weekdays} ${range}`).join('; ');
+  assert.deepEqual(h.rows(),[`${email} — ${intervals} ${localLabel} — вне рабочих часов`],`${start}–${end}`);
  }
 });
 
@@ -88,14 +91,14 @@ test('working:null — нет данных о рабочих часах даже
 test('Без выбранного слота строка прежняя, даже если время есть в полях',async()=>{
  const h=setup();await h.$('planCheck').click();await h.hours();
  assert.equal(h.ui.guard(),null);
- assert.deepEqual(h.rows(),[`${email} — 09:00–18:00`]);
+ assert.deepEqual(h.rows(),[regular]);
 });
 
 test('Рабочие часы не снимают stale и не меняют manual',async()=>{
  const h=setup();await h.choose();h.ui.invalidate();await h.hours();
  assert.equal(h.ui.stale(),true);assert.equal(h.ui.manual(),false);
  assert.equal(h.$('planTimeGate').hidden,false);assert.equal(h.ui.guard(),null);
- assert.deepEqual(h.rows(),[`${email} — 09:00–18:00`]);
+ assert.deepEqual(h.rows(),[regular]);
  await h.$('planManualTime').click();await h.hours();
  assert.equal(h.ui.stale(),false);assert.equal(h.ui.manual(),true);
  assert.equal(h.ui.guard(),null);

@@ -121,6 +121,7 @@ test('Настройки: «Нет событий» только для полн
     assert.ok(await api.syncFor(b.key));
     const boxes=element();
     const ready=runInNewContext(options+'\n;update()',{
+      Date:class extends Date{static now(){return now;}},
       document:{getElementById:id=>id==='boxes'?boxes:null,createElement:element},
       browser:{ewsReader:{inspect:async()=>api.describe()}},setInterval(){},
     },{filename:optionsPath});
@@ -129,6 +130,7 @@ test('Настройки: «Нет событий» только для полн
     const parts=boxes.children[0].children[1].textContent.split(' · ');
     assert.equal(parts[0],scenario.expected);
     assert.equal(parts.includes('Нет событий'),scenario.expected===synced,scenario.name);
+    assert.equal(parts.some(s=>s.endsWith(', загружено полностью')),scenario.expected===synced,scenario.name);
   }
 });
 

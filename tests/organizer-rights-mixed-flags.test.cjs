@@ -24,9 +24,11 @@ function fixture(modify,remove){
  const nodes=new Map(ids.map(id=>[id,element()])), $=id=>nodes.get(id);
  $('owner').value=owner;$('orgEvent').value=id;$('orgRoster').tBodies=[element()];$('review').hidden=true;
  let card,view;
- const ctx=vm.createContext({URL,Intl,$,document:{createElement:element},work:fn=>fn(),dates:()=> 'Время встречи',
+ const ctx=vm.createContext({URL,Intl,$,document:{createElement:element},work:fn=>fn(),timedInvitationRange:()=> 'Время встречи',
+  reviewGeneration:0,pending:null,busy:false,
+  zoneName:()=> 'UTC',localInstant:d=>d.toISOString(),externalNote:()=> '\nВнешние адреса: статус неизвестен.',
   formatLocal:d=>d.toISOString(),RosterUI:{clear(){},start(){},draft:()=>null,changed:()=>false},
-  PlannerUI:{setEdit(){},guard:()=>null},review:v=>{ctx.OrganizerUI.review(v);view=v;},
+  PlannerUI:{setEdit(){},guard:()=>null},review:v=>{ctx.pending=v;ctx.OrganizerUI.review(v);view=v;},
   Services:{appinfo:{version:'162.0'},vc:{compare:(a,b)=>a.localeCompare(b,'en',{numeric:true})}},
   ChromeUtils:{importESModule:()=>({ExtensionUtils:{ExtensionError:class extends Error{}},
    ExtensionCommon:{ExtensionAPI:class{},EventManager:class{api(){}}}})}});
@@ -118,7 +120,10 @@ for(const [modify,remove,change,cancelAllowed] of [
    assert.deepEqual(h.soap,[...reads,...reads]);
    assert.equal($('review').hidden,false);
    assert.equal($('send').textContent,kind==='change'?'Отправить обновление всем':'Отменить встречу и уведомить всех');
-   assert.equal($('reviewText').textContent.split('\n')[kind==='change'?2:4],kind==='change'?`Тема: ${update.subject}`:`Причина: ${cancel.reason}`);
+   const lines=$('reviewText').textContent.split('\n');
+   assert.equal(lines[kind==='change'?2:5],kind==='change'?`Тема: ${update.subject}`:`Причина: ${cancel.reason}`);
+   const zoneIndex=kind==='change'?4:3;
+   assert.deepEqual(lines.slice(zoneIndex,zoneIndex+2),['Часовой пояс компьютера: UTC',`${start} — ${end}`]);
    assert.equal(h.view().kind,kind);
    assert.equal(h.view().token,'token-1');
    const result=await h.api.meetConfirm(h.view().token);

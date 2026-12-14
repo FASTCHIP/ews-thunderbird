@@ -10,14 +10,30 @@ const meetings=readFileSync('xpi/meetings.js','utf8');
 const owner='one@example.invalid',otherOwner='two@example.invalid',guest='guest@example.invalid',room='room@example.invalid';
 const id='single',stamp='version',token='cancel-token';
 const old={subject:'Планёрка',start:'2030-07-01T13:00:00Z',end:'2030-07-01T14:00:00Z',location:'Зал'};
-const when=`${new Date(old.start).toLocaleString()} — ${new Date(old.end).toLocaleString()}`;
-const summary=['Ничего не отправлено. Отмена будет отправлена только после отдельного подтверждения.',
- 'Отмена встречи для всех участников',`Ящик организатора: ${owner}`,`Тема: ${old.subject}`,when,
- 'Причина: не указана',`Получатели: ${guest}, ${room}`,`Ресурсы: ${room}`].join('\n');
+const localZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+const when=`${bound(old.start)} — ${bound(old.end)} (часовой пояс компьютера: ${localZone()})`;
+function bound(value){
+ const date=new Date(value),parts=new Intl.DateTimeFormat('en-US',{timeZoneName:'longOffset'}).formatToParts(date);
+ const offset=parts.find(part=>part.type==='timeZoneName').value;
+ return `${date.toLocaleString()} ${offset==='GMT'?'UTC+00:00':offset.replace(/^GMT/,'UTC')}`;
+}
+const cancelSummary=(meeting,range)=>['Ничего не отправлено. Отмена будет отправлена только после отдельного подтверждения.',
+ 'Отмена встречи для всех участников',`Ящик организатора: ${owner}`,`Тема: ${meeting.subject}`,
+ `Часовой пояс компьютера: ${localZone()}`,range,
+ 'Причина: не указана',`Получатели: ${guest}, ${room}`,`Ресурсы: ${room}`,
+ 'Внешние адреса: статус неизвестен (список доменов организации не задан).'].join('\n');
+const summary=cancelSummary(old,`${bound(old.start)} — ${bound(old.end)}`);
 const list=key=>[['orgList',key],['occPending',key]];
 const opened=[['inspect'],...list(owner),['orgInspect',owner,id]];
 const previewed=[...opened,['orgPreview',owner,id,stamp,'cancel',{reason:''},{}]];
-const enterFocus='После сводки фокус должен быть на #review';
+const edited={...old,subject:'Планёрка: согласование бюджета'};
+const changed=[...opened,['orgPreview',owner,id,stamp,'change',edited,{}]];
+const changeSummary=['Обновление существующей встречи',`Ящик организатора: ${owner}`,
+ `Тема: ${edited.subject}`,`Прежняя тема: ${old.subject}`,`Часовой пояс компьютера: ${localZone()}`,
+ `${bound(old.start)} — ${bound(old.end)}`,`Получатели: ${guest}`,
+ 'Внешние адреса: статус неизвестен (список доменов организации не задан).',
+ 'Время выбрано вручную без проверки занятости.'].join('\n');
+const enterFocus='После сводки фокус должен быть на #reviewHeading';
 const backFocus='После «Назад» фокус должен вернуться на #orgCancel';
 
 function dom(){
@@ -49,8 +65,8 @@ function dom(){
    get selectedOptions(){return this.children.filter(node=>node.tagName==='OPTION'&&node.value===this.value).slice(0,1);},
    focus(){
     // Журналируем даже неудачную попытку: браузер игнорирует focus() скрытого элемента.
-    events.push(['focus',this.id,this.visible,this.disabled,get('reviewText')?.textContent]);
-    if(this.visible&&!this.disabled&&(tag==='button'||attrs.get('tabindex')==='-1'))document.activeElement=this;
+    events.push(['focus',this.id,this.visible,this.disabled,get('reviewText')?.textContent,get('cancel').disabled,get('send').disabled]);
+    if(this.visible&&!this.disabled&&(tag==='button'||tag==='summary'||attrs.get('tabindex')==='-1'))document.activeElement=this;
    },
   };
  }
@@ -69,19 +85,20 @@ function dom(){
   click(id){const node=get(id);assert.ok(node.visible&&!node.disabled,id);node.focus();return node.onclick();}};
 }
 
-async function fixture({ui=organizer,canCancel=true,writeWarning}={}){
+async function fixture({ui=organizer,canCancel=true,writeWarning,meeting=old,submission}={}){
  const h=dom(),calls=[];
  let complete;
  const response=new Promise(resolve=>{complete=resolve;});
  const endpoints={
   inspect:()=>({calendars:[owner,otherOwner].map(key=>({key,mail:key})),writeWarning}),
-  orgList:()=>({items:[{id,start:old.start,title:old.subject,type:'Single'}],pending:[]}),
+  orgList:()=>({items:[{id,start:meeting.start,title:meeting.subject,type:'Single'}],pending:[]}),
   occPending:()=>[],
-  orgInspect:key=>({...old,owner:key,id,stamp,att:[],complete:true,canChange:true,canCancel}),
-  orgPreview:(key,id,stamp,kind)=>kind==='cancel'?response:{kind,old,owner,...old,recipients:[guest],resources:[]},
+  orgInspect:key=>({...meeting,owner:key,id,stamp,att:[],complete:true,canChange:true,canCancel}),
+  orgPreview:(key,id,stamp,kind,draft)=>kind==='cancel'?response:
+   response.then(()=>({kind,old:meeting,owner,...draft,token:'change-token',recipients:[guest],resources:[]})),
   // Синтетическая граница meetConfirm → orgSubmit; транспорта EWS нет.
   meetConfirm:confirmed=>api.orgSubmit(confirmed),
-  orgSubmit:()=>({accepted:true,verified:true,slotStatus:'verified'}),
+  orgSubmit:()=>submission??({accepted:true,verified:true,slotStatus:'verified'}),
  };
  const api=new Proxy(endpoints,{get(target,name){return async (...args)=>{
   calls.push([name,...structuredClone(args)]);
@@ -90,7 +107,7 @@ async function fixture({ui=organizer,canCancel=true,writeWarning}={}){
  };}});
  const ctx=vm.createContext({document:h.document,browser:{ewsReader:api},location:{hash:''},
   traceTell:text=>{h.events.push(['tell',text]);h.afterTell?.(text);},
-  RosterUI:{bind(){},clear(){},start(){},changed:()=>false,draft:()=>null},
+  RosterUI:{bind(){},clear(){},start(){},changed:()=>false,draft:()=>null,manual:()=>true},
   PlannerUI:{bind(){},setEdit(){},clearResults(){},wallState:()=>null,guard:()=>null}});
  vm.runInContext(ui,ctx,{filename:'xpi/organizer-ui.js'});
  vm.runInContext(meetings,ctx,{filename:'xpi/meetings.js'});
@@ -102,7 +119,8 @@ async function fixture({ui=organizer,canCancel=true,writeWarning}={}){
  await h.click('orgLoad');
  h.get('orgCancelBox').open=true;
  assert.deepEqual(calls,opened);
- return Object.assign(h,{calls,complete:()=>complete({kind:'cancel',old,owner,token,reason:'',recipients:[guest,room],resources:[room]})});
+ h.page=code=>vm.runInContext(code,ctx);
+ return Object.assign(h,{calls,complete:()=>complete({kind:'cancel',old:meeting,owner,token,reason:'',recipients:[guest,room],resources:[room]})});
 }
 
 const tells=events=>events.filter(([type])=>type==='tell').map(([,text])=>text);
@@ -121,9 +139,9 @@ async function show(h){
  assert.deepEqual(tells(h.events),['',summary]); // Сброс work() и ровно одно объявление сводки.
 }
 function assertEntered(h){
- assert.equal(h.document.activeElement.id,'review',enterFocus);
- assert.equal(h.get('review').getAttribute('tabindex'),'-1');
- assert.deepEqual(h.events.slice(1),[['tell',''],['tell',summary],['focus','review',true,false,summary]]);
+ assert.equal(h.document.activeElement.id,'reviewHeading',enterFocus);
+ assert.equal(h.get('reviewHeading').getAttribute('tabindex'),'-1');
+ assert.deepEqual(h.events.slice(1),[['tell',''],['tell',summary],['focus','reviewHeading',true,false,summary,false,false]]);
 }
 async function back(h){
  h.events.length=0;
@@ -137,17 +155,82 @@ async function back(h){
 }
 function assertReturned(h){
  assert.equal(h.document.activeElement.id,'orgCancel',backFocus);
- assert.deepEqual(h.events.slice(1),[['tell','Ничего не отправлено.'],['focus','orgCancel',true,false,summary]]);
+ assert.deepEqual(h.events.slice(1),[['tell','Ничего не отправлено.'],['focus','orgCancel',true,false,summary,false,false]]);
 }
 
-test('После сводки фокус на области подтверждения; «Назад» возвращает его после общего обработчика',async()=>{
+test('После разблокировки фокус на заголовке подтверждения; «Назад» возвращает его после общего обработчика',async()=>{
  const h=await fixture();
  assert.equal(h.get('orgAbout').textContent,`Планёрка\nОрганизатор: ${owner}\n${when}\nМесто: Зал`);
  await show(h);assertEntered(h);
+ await h.get('orgCancel').onclick();h.page('lock(false)');assertEntered(h);
+ await h.get('orgChange').onclick();assertEntered(h);
  assert.deepEqual(h.get('send').parentElement.children.map(node=>[node.id,node.textContent]),[
   ['send','Отменить встречу и уведомить всех'],['cancel','Назад, не отправлять'],
  ]);
  await back(h);assertReturned(h);
+});
+
+for(const outside of [false,true])test(`Предпросмотр не перехватывает фокус: ${outside?'вне формы':'скрываемый summary'}`,async()=>{
+ const h=await fixture();
+ const target=outside?h.get('status'):h.get('orgCancelBox').children.find(node=>node.tagName==='SUMMARY');
+ if(outside)target.setAttribute('tabindex','-1');
+ const task=h.click('orgCancel');
+ assert.deepEqual(h.calls,previewed);
+ target.focus();assert.ok(h.document.activeElement===target);
+ h.events.length=0;
+ h.complete();await task;
+ assert.equal(h.get('review').visible,true);
+ assert.equal(h.get('reviewText').textContent,summary);
+ assert.equal(target.visible,outside);
+ assert.deepEqual(h.events,[['tell',summary]]);
+ assert.ok(h.document.activeElement===(outside?target:h.document.body));
+ await back(h);assertReturned(h);
+});
+
+test('После объявления фокус остаётся на новой цели до разблокировки и после неё',async()=>{
+ const h=await fixture(),target=h.get('status');
+ target.setAttribute('tabindex','-1');
+ h.afterTell=text=>{if(text===summary)target.focus();};
+ await show(h);
+ assert.deepEqual(focusIds(h.events),['orgCancel','status']);
+ assert.ok(h.document.activeElement===target);
+ await back(h);assertReturned(h);
+});
+
+test('После замены опубликованного подтверждения заголовок не получает фокус',async()=>{
+ const h=await fixture();
+ h.afterTell=text=>{if(text===summary)h.page('pending={...pending}');};
+ await show(h);
+ assert.deepEqual(focusIds(h.events),['orgCancel']);
+ await back(h);assertReturned(h);
+});
+
+test('Отмена в повторяющийся час Нью-Йорка различает границы; «Назад» не отправляет письмо',async()=>{
+ const previous=process.env.TZ,originalZone=localZone();
+ try{
+  process.env.TZ='America/New_York';
+  assert.equal(localZone(),'America/New_York');
+  const meeting={...old,start:'2026-11-01T05:30:00Z',end:'2026-11-01T06:30:00Z'};
+  const start=new Date(meeting.start).toLocaleString(),end=new Date(meeting.end).toLocaleString();
+  assert.equal(start,end);
+  const expected=cancelSummary(meeting,`${start} UTC-04:00 — ${end} UTC-05:00`);
+  const about=`Планёрка\nОрганизатор: ${owner}\n${start} UTC-04:00 — ${end} UTC-05:00 (часовой пояс компьютера: America/New_York)\nМесто: Зал`;
+  const h=await fixture({meeting});
+  assert.equal(h.get('orgAbout').textContent,about);
+  h.events.length=0;
+  const task=h.click('orgCancel');h.complete();await task;
+  assert.deepEqual(h.calls,previewed);
+  assert.ok(h.get('review').visible&&h.get('status').visible);
+  const status=h.get('status').textContent,review=h.get('reviewText').textContent,announced=tells(h.events);
+  await back(h);
+  assert.equal(h.get('orgAbout').textContent,about);
+  assert.deepEqual([status,review],[expected,expected]);
+  assert.deepEqual(announced,['',expected]);
+ }finally{
+  process.env.TZ=previous??originalZone;
+  if(previous===undefined)delete process.env.TZ;
+  assert.equal(localZone(),originalZone);
+ }
 });
 
 test('Только явное подтверждение вызывает orgSubmit и не повторяет его',async()=>{
@@ -156,15 +239,134 @@ test('Только явное подтверждение вызывает orgSub
  assert.deepEqual(h.calls,[...previewed,['meetConfirm',token],['orgSubmit',token],...list(owner)]);
 });
 
-test('У обновления встречи нет перевода фокуса и возврата на #orgCancel',async()=>{
- const h=await fixture();h.events.length=0;
- await h.click('orgChange');
- assert.equal(h.get('review').hidden,false);
+function beginChange(h){
+ h.get('orgSubject').value=edited.subject;
+ h.events.length=0;
+ const task=h.click('orgChange');
+ assert.deepEqual(h.calls,changed);
+ assert.equal(h.get('review').hidden,true);
+ return task;
+}
+for(const method of ['reset','open'])test(`Прямой ${method} отзывает подтверждение правки и отбрасывает черновик`,async()=>{
+ const h=await fixture(),task=beginChange(h);
+ h.complete();await task;
+ const send=h.get('send').onclick,reopen=method==='open';
+ assert.equal(h.page('pending.token'),'change-token');
+ assert.equal(h.get('reviewText').textContent,changeSummary);
+ assert.equal(h.get('orgSubject').value,edited.subject);
+ assert.equal(h.get('owner').disabled,true);
+ const result=h.page(`OrganizerUI.${method}()`);
+ assert.equal(h.page('pending'),null);
+ assert.equal(h.get('review').hidden,true);
+ assert.equal(h.get('reviewText').textContent,'');
+ assert.equal(h.get('controls').visible,true);
+ assert.equal(h.get('owner').disabled,false);
+ assert.equal(h.get('orgSubject').value,'');
+ await result;
+ assert.equal(h.get('orgSubject').visible,reopen);
+ assert.equal(h.get('orgSubject').value,reopen?old.subject:'');
+ assert.equal(h.get('orgLocation').value,reopen?old.location:'');
+ assert.equal(h.page('OrganizerUI.unsavedEdit()'),null);
+ await send();
+ assert.deepEqual(h.calls,reopen?[...changed,['orgInspect',owner,id]]:changed);
+});
+
+for(const button of ['orgChange','orgCancel'])test(`${button}: не удалось показать сводку — токен недействителен`,async()=>{
+ const h=await fixture(),send=h.get('send').onclick;
+ const task=button==='orgChange'?beginChange(h):h.click(button);
+ h.remove('review');
+ h.complete();await task;
+ assert.equal(h.get('status').textContent,'Не удалось показать подтверждение.');
+ assert.ok(h.get('controls').visible);
+ await send();
+ assert.deepEqual(h.calls,button==='orgChange'?changed:previewed);
+ assert.equal(h.page('pending'),null);
+ assert.equal(h.get('owner').disabled,false);
+});
+
+test('Прямой reset сохраняет подтверждение предложения участника',async()=>{
+ const h=await fixture();
+ const proposal={...edited,kind:'change',proposal:{from:guest},token:'proposal-token',old,owner,recipients:[guest],resources:[]};
+ h.page(`review(${JSON.stringify(proposal)})`);
+ const text=h.get('reviewText').textContent;
+ h.page('OrganizerUI.reset()');
+ assert.equal(h.page('pending?.token'),proposal.token);
+ assert.equal(h.get('review').visible,true);
+ assert.equal(h.get('reviewText').textContent,text);
+ assert.deepEqual(h.calls,opened);
+});
+
+test('После отправки правки reset и повторный клик не прерывают проверку и обновление списка',async()=>{
+ let finish;
+ const submission=new Promise(resolve=>{finish=resolve;});
+ const h=await fixture({submission}),task=beginChange(h);
+ h.complete();await task;
+ const send=h.get('send').onclick,started=h.click('send');
+ const submitted=[...changed,['meetConfirm','change-token'],['orgSubmit','change-token']];
+ assert.deepEqual(h.calls,submitted);
+ h.page('OrganizerUI.reset()');
+ assert.equal(h.page('busy'),true);
+ assert.equal(h.get('owner').disabled,true);
+ assert.equal(h.get('send').disabled,true);
+ await send();assert.deepEqual(h.calls,submitted);
+ finish({accepted:true,verified:true,slotStatus:'verified'});
+ await started;await send();
+ assert.deepEqual(h.calls,[...submitted,...list(owner)]);
+ assert.equal(h.get('owner').disabled,false);
+ assert.equal(h.get('review').hidden,true);
+ assert.equal(h.get('status').textContent,'Exchange принял обновление. Изменения в исходной встрече проверены.');
+});
+
+test('Правка темы: полная сводка до фокуса, один предпросмотр и возврат на #orgChange',async()=>{
+ const h=await fixture(),task=beginChange(h);
+ await h.get('send').onclick();
+ h.complete();await task;
+ assert.equal(h.get('reviewText').visible,true);
+ assert.equal(h.get('send').textContent,'Отправить обновление всем');
+ assert.equal(h.document.activeElement.id,'reviewHeading',enterFocus);
+ await h.get('orgChange').onclick();await h.get('orgCancel').onclick();
+ h.page('lock(false);lock(false)');
+ assert.deepEqual(h.events.slice(1),[['tell',''],['focus','reviewHeading',true,false,changeSummary,false,false]]);
+ assert.equal(h.page('pending.token'),'change-token');
+ h.events.length=0;
  await h.click('cancel');
  assert.equal(h.get('review').hidden,true);
- assert.deepEqual(focusIds(h.events),['orgChange','cancel']);
- const {subject,location,start,end}=old;
- assert.deepEqual(h.calls,[...opened,['orgPreview',owner,id,stamp,'change',{subject,location,start,end},{}]]);
+ assert.equal(h.document.activeElement.id,'orgChange');
+ assert.equal(h.get('orgSubject').value,edited.subject);
+ assert.deepEqual(h.events.slice(1),[['tell','Ничего не отправлено.'],['focus','orgChange',true,false,changeSummary,false,false]]);
+ await h.get('send').onclick();assert.deepEqual(h.calls,changed);
+});
+
+for(const outside of [false,true])test(`Правка не перехватывает фокус: ${outside?'вне формы':'скрываемый summary'}`,async()=>{
+ const h=await fixture(),task=beginChange(h);
+ const target=outside?h.get('status'):h.get('orgCancelBox').children.find(node=>node.tagName==='SUMMARY');
+ if(outside)target.setAttribute('tabindex','-1');
+ target.focus();assert.ok(h.document.activeElement===target);
+ h.events.length=0;h.complete();await task;
+ assert.equal(h.get('reviewText').textContent,changeSummary);
+ assert.equal(target.visible,outside);
+ assert.deepEqual(h.events,[]);
+ assert.ok(h.document.activeElement===(outside?target:h.document.body));
+ assert.deepEqual(h.calls,changed);
+});
+
+test('Переход к статусу при разблокировке не перекрывается фокусом сводки',async()=>{
+ const h=await fixture(),task=beginChange(h);
+ h.get('status').setAttribute('tabindex','-1');
+ h.page(`const unlock=lock;lock=on=>{unlock(on);if(!on)$('status').focus();};`);
+ h.complete();await task;
+ assert.equal(h.get('reviewText').textContent,changeSummary);
+ assert.equal(h.document.activeElement.id,'status');
+ assert.deepEqual(focusIds(h.events),['orgChange','status']);
+ assert.deepEqual(h.calls,changed);
+});
+
+test('«Назад» из предложения участника не возвращает фокус на кнопки организатора',async()=>{
+ const h=await fixture();
+ h.page(`review(${JSON.stringify({...edited,kind:'change',proposal:{from:guest},old,owner,recipients:[guest],resources:[]})})`);
+ assert.equal(h.get('review').hidden,false);
+ h.events.length=0;await h.click('cancel');
+ assert.deepEqual(focusIds(h.events),['cancel']);
 });
 
 for(const [name,navigate,extra] of [
@@ -217,8 +419,8 @@ test('Негативный контроль: прежнее поведение �
   return source.replace(anchor,replacement);
  }
  const ui=remove(remove(organizer,
-  "    if(gen===openGeneration&&owner===$('owner')?.value&&cancelReviewOpen())\n     focusVisible($('review'),panel=>panel.setAttribute?.('tabindex','-1'));\n"),
- "   if(restore)focusVisible($('orgCancel'));\n");
+  "focusVisible($('reviewHeading'));",'void 0;'),
+ "   if(restore)focusVisible(restore);\n");
  const h=await fixture({ui});await show(h);
  assert.throws(()=>assertEntered(h),e=>e.code==='ERR_ASSERTION'&&e.message.startsWith(enterFocus)&&e.actual===undefined);
  await back(h);

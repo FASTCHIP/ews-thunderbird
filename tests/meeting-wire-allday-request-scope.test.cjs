@@ -38,7 +38,7 @@ for(const [kind,checkAllDay,id,expected,allDayCount] of [
   ['request',false,'letter',letter,0],
   ['request',true,'letter',letter,0],
   ['calendar',false,'event',expectedSoap('event',[]),0],
-  ['calendar',true,'event',expectedSoap('event',[allDayField]),1]
+  ['calendar',true,'event',expectedSoap('event',[allDayField,'calendar:StartTimeZone','calendar:EndTimeZone']),1]
 ]){
   test(`GetItem: ${kind}/${checkAllDay} — точный XML и уникальные поля`,()=>{
     const xml=W.detailsRequest(id,kind,checkAllDay);

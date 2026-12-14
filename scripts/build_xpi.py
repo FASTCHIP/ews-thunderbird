@@ -5,7 +5,7 @@ import argparse,hashlib,json,re,sys,unicodedata
 from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parents[1]
 HELPERS=('zones.js', 'core.js', 'meeting-wire.js', 'recurrence.js', 'planner-wire.js', 'meeting-controller.js', 'roster-wire.js', 'organizer-wire.js', 'organizer-controller.js', 'occurrence-controller.js')
-FILES=('UNICODE-LICENSE.txt', 'api.js', 'background.js', 'manifest.json', 'meetings.css', 'meetings.html', 'meetings.js', 'meetings.svg', 'planner-ui.js', 'organizer-ui.js', 'roster-ui.js', 'options.css', 'options.html', 'options.js', 'schema.json', 'site.json')
+FILES=('UNICODE-LICENSE.txt', 'api.js', 'background.js', 'manifest.json', 'meetings.css', 'meetings.html', 'meetings.js', 'meetings.svg', 'planner-ui.js', 'organizer-ui.js', 'roster-ui.js', 'options.css', 'options.html', 'options.js', 'schema.json', 'site.json', 'zones.js')
 STATIC_MARK=b'/* @ews:static-helpers */'
 def parent_script(template):
  if template.count(STATIC_MARK)!=1:raise RuntimeError('Expected exactly one static helper insertion point')

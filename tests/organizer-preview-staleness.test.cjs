@@ -12,6 +12,7 @@ const backend=['core','meeting-wire','organizer-wire','meeting-controller','orga
 const owner='one@example.invalid',other='two@example.invalid',guest='guest@example.invalid';
 const id='single',token='preview-token',start='2030-07-01T13:00:00Z',end='2030-07-01T14:00:00Z';
 const title='Синтетическая встреча',reason='Изменились планы';
+const edited='Новая тема встречи';
 
 function dom(){
  const nodes=new Map(),announcements=[],focus=[],publications=[];
@@ -86,7 +87,41 @@ function service(){
  return {api,ops,writes};
 }
 
-async function preview(change,ui=organizer){
+test('Несохранённые правки одиночной встречи: значения, откат и повторное открытие',async()=>{
+ const {document,$}=dom();
+ const detail={id,owner,subject:title,location:'Зал',start,end,complete:true,canChange:true,canCancel:true,
+  att:[{email:guest,role:'Required'}]};
+ const ctx=vm.createContext({document,$,api:{orgInspect:async()=>({...detail})},timedInvitationRange:()=>'',
+  formatLocal:d=>d.toISOString().slice(0,16),PlannerUI:{setEdit(){},guard:()=>null,invalidate(){}},work:fn=>fn()});
+ vm.runInContext(read('roster-ui.js'),ctx);vm.runInContext(organizer,ctx);
+ const {open,reset,unsavedEdit}=ctx.OrganizerUI;
+ $('owner').value=owner;$('orgEvent').value=id;$('orgPanel').hidden=false;
+ await open();$('subject').value=title;
+ assert.equal(unsavedEdit(),null);
+ for(const field of ['orgSubject','orgLocation','orgStart','orgEnd','orgReason','rosterEmail']){
+  const input=$(field),before=input.value;
+  input.value=before?'':reason;
+  const key=unsavedEdit();assert.equal(typeof key,'string',field);assert.equal(unsavedEdit(),key);
+  input.value=before;assert.equal(unsavedEdit(),null,field);
+ }
+ ctx.RosterUI.add('resources',other);
+ const room=unsavedEdit();assert.equal(typeof room,'string');
+ $('rosterNotifyAll').checked=true;const notify=unsavedEdit();assert.notEqual(notify,room);
+ const role=$('rosterMembers').children[0].children[1];role.value='Optional';await role.onchange();
+ assert.notEqual(unsavedEdit(),notify);
+ ctx.RosterUI.start(detail);assert.equal(unsavedEdit(),null);
+ $('orgSubject').value=reason;
+ const first=unsavedEdit();assert.equal(typeof first,'string');assert.ok(!first.includes(reason));
+ $('orgSubject').value=reason+'!';assert.notEqual(unsavedEdit(),first);
+ reset();assert.equal(unsavedEdit(),null);
+ for(const field of ['orgSubject','orgLocation','orgStart','orgEnd'])assert.equal($(field).value,'');
+ await open();assert.equal(unsavedEdit(),null);$('orgSubject').value=reason;
+ assert.notEqual(unsavedEdit(),first);
+ detail.canChange=false;await open();$('orgSubject').value=reason;assert.equal(unsavedEdit(),null);
+ $('orgReason').value=reason;assert.equal(typeof unsavedEdit(),'string');
+});
+
+async function preview(change,ui=organizer,button='orgCancel'){
  const h=dom(),{$}=h,{api,ops,writes}=service();
  let ready,release;
  const requested=new Promise(resolve=>{ready=resolve;}),delayed=new Promise(resolve=>{release=resolve;});
@@ -94,18 +129,24 @@ async function preview(change,ui=organizer){
   const result=await api.orgPreview(...args);ready(result.token);await delayed;return result;
  },meetConfirm(...args){writes.push('meetConfirm');return api.meetConfirm(...args);}}};
  const ctx=vm.createContext({document:h.document,browser,location:{hash:''},
-  RosterUI:{bind(){},clear(){},start(){},changed:()=>false},
-  PlannerUI:{bind(){},clearResults(){},setEdit(){},wallState:()=>null}});
+  RosterUI:{bind(){},clear(){},start(){},changed:()=>false,draft:()=>null},
+  PlannerUI:{bind(){},clearResults(){},setEdit(){},wallState:()=>null,guard:()=>null}});
  // Изолируем поколение и active: reset() меняет их вместе.
- const anchor=' return {bind,reset,list,open,review:reviewOrg,isAction,finish};';
+ const anchor=' return {bind,reset,list,open,review:reviewOrg,isAction,finish,unsavedEdit};';
  assert.equal(ui.split(anchor).length,2);
  const seam=' globalThis.advanceGeneration=()=>{openGeneration++;};\n globalThis.clearActive=()=>{active=null;};\n';
  vm.runInContext(ui.replace(anchor,seam+anchor),ctx,{filename:'xpi/organizer-ui.js'});
  vm.runInContext(meetings,ctx,{filename:'xpi/meetings.js'});
  await new Promise(resolve=>setImmediate(resolve));
  $('owner').value=owner;await $('tabOrg').onclick();$('orgEvent').value=id;await $('orgLoad').onclick();
- $('orgCancelBox').open=true;$('orgReason').value=reason;
- const action=$('orgCancel').onclick();
+ if(button==='orgChange')$('orgSubject').value=edited;
+ else{$('orgCancelBox').open=true;$('orgReason').value=reason;}
+ const heading=$('reviewHeading'),headingLocks=[];
+ if(heading){
+  const focus=heading.focus.bind(heading);
+  heading.focus=()=>{headingLocks.push([vm.runInContext('busy',ctx),$('send').disabled]);focus();};
+ }
+ const action=$(button).onclick();
  try{
   assert.equal(await Promise.race([requested,action]),token,'Предпросмотр должен дойти до API');
   assert.equal($('review').hidden,true);
@@ -113,11 +154,72 @@ async function preview(change,ui=organizer){
   // Не учитываем исходную очистку work() и действия навигации до ответа.
   h.announcements.length=0;h.focus.length=0;h.publications.length=0;
  }finally{release();await action;}
- assert.deepEqual(writes,[]);
- assert.equal(ops.includes('CreateItem'),false);
- assert.deepEqual(ops,['GetFolder','GetFolder','GetItem','GetFolder','GetFolder','GetItem']);
- return {...h,pending:vm.runInContext('pending',ctx)};
+ function checkReads(){
+  assert.deepEqual(writes,[]);
+  assert.equal(ops.includes('CreateItem'),false);
+  assert.deepEqual(ops,['GetFolder','GetFolder','GetItem','GetFolder','GetFolder','GetItem']);
+ }
+ checkReads();
+ return {...h,headingLocks,checkReads,get pending(){return vm.runInContext('pending',ctx);}};
 }
+
+async function singleEditor(){
+ const h=dom(),{$}=h,calls=[],slots=[];
+ const old={subject:title,start,end,location:''};
+ const api={inspect:()=>({calendars:[{key:owner,mail:owner}]}),
+  orgList:()=>({items:[id,'second'].map(id=>({id,title,start})),pending:[]}),occPending:()=>[],
+  orgInspect:()=>({...old,id,owner,att:[],complete:true,canChange:true,canCancel:true}),refresh:()=>{},
+  orgPreview:()=>({kind:'cancel',old,owner,token,reason,recipients:[guest],resources:[]})};
+ const browser={ewsReader:new Proxy(api,{get:(obj,key)=>async(...args)=>{calls.push(key);return obj[key](...args);}})};
+ const ctx=vm.createContext({document:h.document,browser,location:{hash:''},
+  RosterUI:{bind(){},clear(){},start(){},changed:()=>false},
+  PlannerUI:{bind(){},setEdit:d=>slots.push(d),invalidate:()=>slots.push(null),clearResults(){},wallState:()=>null}});
+ vm.runInContext(organizer,ctx);vm.runInContext(meetings,ctx);
+ await new Promise(resolve=>setImmediate(resolve));
+ $('owner').value=owner;await $('tabOrg').onclick();$('orgEvent').value=id;await $('orgLoad').onclick();
+ $('orgCancelBox').open=true;$('orgReason').value=reason;
+ assert.ok(ctx.OrganizerUI.unsavedEdit());calls.length=slots.length=0;
+ return {$,ctx,calls,slots};
+}
+for(const [action,label,expected] of [['orgEvent',/выбр|смен|перей/iu,[]],['orgLoad',/откр/iu,['orgInspect']],
+ ['orgRefresh',/обнов/iu,['refresh','orgList','occPending']]])test(`Правки до явного отказа: ${action}`,async()=>{
+ const {$,calls,slots}=await singleEditor(),select=$('orgEvent');
+ const request=()=>{if(action!=='orgEvent')return $(action).onclick();select.value='second';return select.onchange();};
+ const first=request();assert.equal(select.value,id);await first;
+ assert.equal($('orgReason').value,reason);assert.equal($('switchNotice').hidden,false);
+ assert.match($('switchText').textContent,label);assert.match($('switchConfirm').textContent,/отброс/iu);
+ await $('switchStay').onclick();await $('switchConfirm').onclick();
+ await $('orgCancel').onclick();assert.equal($('review').hidden,false);assert.deepEqual(calls,['orgPreview']);calls.length=0;
+ await request();assert.equal($('review').hidden,true);assert.equal($('reviewText').textContent,'');
+ await $('send').onclick();assert.equal($('switchNotice').hidden,false);
+ assert.equal($('orgReason').value,reason);assert.deepEqual(calls,[]);assert.deepEqual(slots,[]);
+ await $('switchConfirm').onclick();assert.deepEqual(calls,expected);assert.equal($('switchNotice').hidden,true);
+ assert.equal($('orgReason').value,'');if(action==='orgEvent')assert.equal(select.value,'second');
+});
+
+test('Старое согласие не действует после правки, смены действия, удаления строки или сброса',async()=>{
+ const {$,ctx,calls,slots}=await singleEditor(),select=$('orgEvent');
+ await $('orgRefresh').onclick();const stale=$('switchConfirm').onclick;
+ await $('orgLoad').onclick();await stale();assert.equal($('switchNotice').hidden,false);
+ $('orgReason').value+='!';await $('switchConfirm').onclick();
+ select.value='second';await select.onchange();select.children[1].remove();await $('switchConfirm').onclick();
+ assert.equal($('orgReason').value,reason+'!');assert.deepEqual(calls,[]);assert.deepEqual(slots,[]);
+ await $('orgRefresh').onclick();ctx.OrganizerUI.reset();assert.equal($('switchNotice').hidden,true);
+ await $('switchConfirm').onclick();assert.deepEqual(calls,[]);
+});
+
+test('Откат выбора во время предпросмотра не возвращает токен отмены',()=>checkStale(async({$})=>{
+ $('orgEvent').value='second';await $('orgEvent').onchange();
+ assert.equal($('orgEvent').value,id);assert.equal($('orgReason').value,reason);
+}));
+
+test('Смена источника отменяет согласие, возврат исходных значений не требует согласия',async()=>{
+ const {$,calls,slots}=await singleEditor();
+ await $('orgLoad').onclick();$('orgEvent').value='second';await $('switchConfirm').onclick();
+ assert.deepEqual(calls,[]);assert.deepEqual(slots,[]);assert.equal($('orgReason').value,reason);
+ $('orgEvent').value=id;$('orgReason').value='';await $('orgLoad').onclick();
+ assert.equal($('switchNotice').hidden,true);assert.deepEqual(calls,['orgInspect']);
+});
 
 const scenarios={
  'только ящик':({$})=>{$('owner').value=other;},
@@ -125,8 +227,8 @@ const scenarios={
  'ящик и поколение':({$,ctx})=>{$('owner').value=other;ctx.advanceGeneration();},
 };
 const state=h=>[h.$('review').hidden,h.pending?.token??h.pending,h.announcements.length];
-async function checkStale(change,ui){
- const h=await preview(change,ui);
+async function checkStale(change,ui,button){
+ const h=await preview(change,ui,button);
  assert.deepEqual(state(h),[true,null,0]);
  assert.deepEqual(h.publications,[]);
  assert.deepEqual(h.focus,[]);
@@ -134,11 +236,63 @@ async function checkStale(change,ui){
 for(const [label,change] of Object.entries(scenarios))test(`Поздний ответ: ${label}`,()=>checkStale(change));
 test('Поздний ответ: только активная встреча',()=>checkStale(({ctx})=>ctx.clearActive()));
 
-test('Штатный ответ открывает сводку и переводит фокус ровно один раз',async()=>{
+for(const [label,change] of Object.entries({...scenarios,'только активная встреча':({ctx})=>ctx.clearActive()}))
+ test(`Позднее изменение: ${label}`,()=>checkStale(change,organizer,'orgChange'));
+
+test('Изменение темы: один фокус на заголовке после разблокировки',async()=>{
+ const h=await preview(()=>{},organizer,'orgChange');
+ assert.equal(h.$('review').hidden,false);
+ assert.deepEqual(h.publications,[false]);
+ assert.equal(h.pending.kind,'change');
+ assert.equal(h.pending.token,token);
+ assert.equal(h.pending.subject,edited);
+ assert.ok(h.$('reviewText').textContent.split('\n').includes(`Тема: ${edited}`));
+ assert.deepEqual(h.focus,['reviewHeading']);
+ assert.deepEqual(h.headingLocks,[[false,false]]);
+});
+
+for(const replace of [false,true])test(`Позднее изменение после ${replace?'замены':'сброса'} сводки`,async()=>{
+ const next=replace?{kind:'cancel',token:'replacement-token',owner,old:{subject:title,start,end},reason,recipients:[guest],resources:[]}:null;
+ let text,status;
+ const h=await preview(({$,ctx})=>{
+  const generation=vm.runInContext('reviewGeneration',ctx);
+  assert.equal(vm.runInContext('pending',ctx),null);
+  if(replace){
+   ctx.review(next);
+   assert.equal(vm.runInContext('reviewGeneration',ctx),generation);
+   assert.ok($('reviewText').textContent.includes(reason));
+  }else{
+   ctx.resetReview();
+   assert.ok(vm.runInContext('reviewGeneration',ctx)>generation);
+   $('status').textContent='Предпросмотр сброшен';
+  }
+  assert.equal(vm.runInContext('pending',ctx),next);
+  assert.equal($('review').hidden,!replace);
+  text=$('reviewText').textContent;status=$('status').textContent;
+ },organizer,'orgChange');
+ assert.deepEqual(h.publications,[]);
+ assert.equal(h.pending,next);
+ if(replace)assert.equal(h.pending.token,'replacement-token');
+ assert.equal(h.$('review').hidden,!replace);
+ assert.equal(h.$('reviewText').textContent,text);
+ assert.equal(h.$('status').textContent,status);
+ assert.deepEqual(h.announcements,[]);
+ assert.deepEqual(h.focus,[]);
+ if(replace)await h.$('cancel').onclick();
+ assert.equal(h.pending,null);
+ assert.equal(h.$('review').hidden,true);
+ await h.$('send').onclick();
+ h.checkReads();
+ assert.equal(h.pending,null);
+ assert.equal(h.$('review').hidden,true);
+});
+
+test('Штатный ответ открывает сводку и фокусирует заголовок ровно один раз после разблокировки',async()=>{
  const h=await preview(()=>{});
  assert.deepEqual(state(h),[false,token,1]);
  assert.deepEqual(h.publications,[false]);
- assert.deepEqual(h.focus,['review']);
+ assert.deepEqual(h.focus,['reviewHeading']);
+ assert.deepEqual(h.headingLocks,[[false,false]]);
  assert.match(h.$('reviewText').textContent,/^Отмена встречи для всех участников\n/);
 });
 

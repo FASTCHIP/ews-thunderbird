@@ -34,7 +34,7 @@ async function harness(kind='calendar'){
  };
  root.append($('controls'),$('status'),$('tabPersonal'),$('tabReply'),$('cancel'));
  $('controls').append($('replyPanel'));
- $('replyPanel').append($('verbs'),$('replyAttachments'),$('replyComment'));
+ $('replyPanel').append($('picker'),$('verbs'),$('replyAttachments'),$('replyComment'));
  $('replyAttachments').append($('replyAttachmentsStatus'));
  const descendants=n=>n.children.flatMap(x=>[x,...descendants(x)]);
  const download=(method,args)=>new Promise((resolve,reject)=>requests.push({method,args,resolve,reject}));

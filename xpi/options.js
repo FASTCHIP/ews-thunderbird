@@ -4,17 +4,41 @@ let first=true,updating,inspection=0;
 const rows=new Map();
 function size(n){if(n===null)return 'размер неизвестен';if(!Number.isFinite(n)||n<=0)return '0 КБ';if(n<1024)return n+' Б';if(n<1048576)return Math.round(n/1024)+' КБ';return (n/1048576).toFixed(1)+' МБ';}
 function age(ms){if(!Number.isFinite(ms)||ms<0)return 'возраст неизвестен';const m=Math.floor(ms/60000);if(m<1)return 'только что';if(m<60)return m+' мин';const h=Math.floor(m/60);if(h<24)return h+' ч';return Math.floor(h/24)+' дн';}
-function ago(ms){const a=age(Date.now()-ms);return a==='только что'||a==='возраст неизвестен'?a:a+' назад';}
+function ago(ms){const a=age(validDate(ms)&&ms>0?Date.now()-ms:NaN);return a==='только что'||a==='возраст неизвестен'?a:a+' назад';}
 /* P2/5: покрытие по датам. «Нет событий» и «период не загружен» — разные состояния, поэтому
    отсутствие покрытия показывается как неизвестность, а не как пустой календарь. */
-const coveredWindow=cv=>cv&&Number.isFinite(cv.from)&&Number.isFinite(cv.to)&&cv.from<cv.to;
+const validDate=ms=>Number.isInteger(ms)&&Number.isFinite(new Date(ms).getTime());
+const interval=v=>validDate(v?.from)&&validDate(v.to)&&v.from<v.to;
 const partialCopyStatus=status=>/^Копия неполная: (?:пропущено [1-9][0-9]* событий|число пропущенных событий неизвестно)$/.test(status);
-function span(c){const cv=c.coverage,d=ms=>new Date(ms).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric'}),range=({from,to})=>d(from)+' — '+d(to);
-  if(!coveredWindow(cv))return 'покрытие по датам: неизвестно (период не загружался)';
+const pad=(n,width=2)=>String(n).padStart(width,'0');
+function boundary(ms){
+  const d=new Date(ms),offset=-d.getTimezoneOffset(),minutes=Math.abs(offset);
+  const date=`${pad(d.getDate())}.${pad(d.getMonth()+1)}.${pad(d.getFullYear(),4)}`;
+  const time=`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const fraction=d.getMilliseconds()?'.'+pad(d.getMilliseconds(),3):'';
+  return `${date} ${time}${fraction} UTC${offset<0?'-':'+'}${pad(Math.floor(minutes/60))}:${pad(minutes%60)}`;
+}
+const range=({from,to})=>`с ${boundary(from)} до ${boundary(to)} (не включая)`;
+function span(c){
+  const cv=c.coverage;
+  if(!interval(cv))return {complete:false,text:'покрытие по датам: неизвестно (период не загружался)'};
   const window='покрытие по датам: '+range(cv);
-  if(cv.complete===true)return window+', загружено полностью';
-  const covered=cv.covered||[];
-  return window+', загружено частично ('+covered.length+' из '+(cv.calls||0)+' запросов) · Период не загружен полностью; '+(covered.length?'загруженные интервалы: '+covered.map(range).join('; '):'загруженных интервалов нет');}
+  const {covered,calls}=cv;
+  const valid=Array.isArray(covered)&&covered.length<=4096&&covered.findIndex(v=>!interval(v))===-1;
+  const partial=cv.complete===false||String(c.status).startsWith('Копия неполная')||
+    c.reason||c.partialReason||c.skipped||c.skippedCount||cv.skipped||cv.skippedCount;
+  // Как в personalList: доверяем исходному статусу и одному интервалу без разрывов.
+  const now=Date.now(),published=validDate(c.last)&&c.last>0&&c.last<=now;
+  const stale=published&&now-c.last>30*86400000;
+  if(!partial&&!c.needsFullSync&&c.status==='Синхронизировано'&&published&&!stale&&
+    cv.complete===true&&valid&&covered.some(v=>v.from<=cv.from&&cv.to<=v.to))
+    return {complete:true,text:window+', загружено полностью'};
+  const state=(partial?'загружено частично':'полнота не подтверждена')+
+    (stale&&!String(c.status).startsWith('Копия устарела')?' · Копия устарела':'');
+  const requests=Number.isSafeInteger(calls)&&calls>=0?' (запросов: '+calls+')':'';
+  const intervals=!valid?'интервалы неизвестны':covered.length?'загруженные интервалы: '+covered.map(range).join('; '):'загруженных интервалов нет';
+  return {complete:false,text:window+', '+state+requests+' · '+(partial?'Период не загружен полностью; ':'')+intervals};
+}
 function journalCounters(parts,pending,unverified){
   if(pending)parts.push('ожидают подтверждения: '+pending);
   if(unverified)parts.push('квитанций без подтверждения чтением: '+unverified);
@@ -24,8 +48,9 @@ function detail(c,m,status,published){const p=[status];
   if(published)p.push('Снимок опубликован.');
   p.push('Последняя проверка: '+(c.lastCheckedAt?ago(c.lastCheckedAt):'ещё не проверялось'));
   p.push('Последняя публикация: '+(c.last?ago(c.last):'локальная копия не загружена'));
-  p.push(span(c));if(c.refreshInterval)p.push('окно синхронизации: '+c.refreshInterval+' мин');
-  if(c.count===0){if(!partialCopyStatus(c.status)&&coveredWindow(c.coverage)&&c.coverage.complete===true)p.push('Нет событий');}
+  const coverage=span(c);
+  p.push(coverage.text);if(c.refreshInterval)p.push('окно синхронизации: '+c.refreshInterval+' мин');
+  if(c.count===0){if(coverage.complete)p.push('Нет событий');}
   else if(Number.isFinite(c.count))p.push('событий: '+c.count);
   if(m&&(m.cacheBytes||m.cacheBytes===null))p.push('файл копии: '+size(m.cacheBytes)+(Number.isFinite(m.cacheAgeMs)?' ('+age(m.cacheAgeMs)+')':''));
   if(m&&(m.journalBytes||m.journalBytes===null))p.push('журнал отправки: '+size(m.journalBytes));
@@ -48,7 +73,7 @@ async function forgetOrphan(file){try{await api.forgetOrphan(file);}catch(e){if(
 function setRefreshNotice(r,text){const notice=r.notice;if(notice&&notice.parentNode===r.el)notice.textContent=text;}
 function renderStatus(r){const {p,calendar:c,inventory:m}=r;
   const kind=r.outcome?.snapshot?r.outcome.kind:null;
-  if(p&&p.parentNode===r.el)p.textContent=detail(c,m,kind==='unchanged'&&!partialCopyStatus(c.status)?'Нет изменений с прошлого обновления':c.status,kind==='published');}
+  if(p&&p.parentNode===r.el)p.textContent=detail(c,m,kind==='unchanged'&&c.status==='Синхронизировано'?'Нет изменений с прошлого обновления':c.status,kind==='published');}
 function clearRefreshOutcome(r){setRefreshNotice(r,'');
   if(r.outcome){r.outcome=null;renderStatus(r);}}
 const hasCopy=c=>c.last||c.count>0;

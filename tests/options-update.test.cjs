@@ -218,15 +218,61 @@ test('смена порядка ящиков переставляет строк
   assert.ok(first.textContent.includes('b@dept.invalid'),'первым идёт ящик b');
   assert.equal(h.doc.activeElement,btn,'фокус возвращён на ту же кнопку после перестановки');
 });
+test('повреждённое покрытие не мешает соседнему ящику; лимит проверяется до обхода',async()=>{
+  const last=Date.now()-60000,from=last-86400000,to=last+86400000;
+  const coverage={from,to,covered:[{from,to}],complete:true,calls:1};
+  const oversized=Array(4097);let reads=0;
+  Object.defineProperty(oversized,0,{get(){reads++;return {from,to};}});
+  const bad=CAL({last,count:0,coverage});
+  const good=CAL({key:'b',mail:'b@dept.invalid',last,count:0,coverage});
+  const h=boot(STATE({calendars:[bad,good]}));await settle();
+  const [first,second]=h.ids.boxes.children;
+  for(const fields of [{from:from+0.5},{to:1e20},{from:to},{covered:oversized},{covered:{}},
+    {covered:[{from,to},null]},{covered:[{from,to},{from,to:1e20}]},{covered:[{from,to},{from:to,to:from}]},
+    {complete:false,covered:[null]}]){
+    bad.coverage={...coverage,...fields};good.count++;await h.tick();
+    assert.doesNotMatch(first.textContent,/загружено полностью|Нет событий|Invalid Date|NaN/);
+    assert.match(second.textContent,/загружено полностью/);
+    assert.ok(second.textContent.includes('событий: '+good.count));
+  }
+  assert.equal(reads,0);
+});
+
+test('каждая граница учитывает своё смещение при повторе часа и в UTC',async()=>{
+  const previous=process.env.TZ,originalZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try{
+    const from=Date.parse('2026-11-01T05:23:45Z'),to=Date.parse('2026-11-01T06:23:45Z');
+    const coverage={from,to,covered:[{from,to}],complete:false,calls:1};
+    for(const [tz,start,end] of [
+      ['America/New_York','01:23:45 UTC-04:00','01:23:45 UTC-05:00'],
+      ['UTC','05:23:45 UTC+00:00','06:23:45 UTC+00:00'],
+      ['Asia/Kathmandu','11:08:45 UTC+05:45','12:08:45 UTC+05:45']
+    ]){
+      process.env.TZ=tz;
+      assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone,new Intl.DateTimeFormat('en',{timeZone:tz}).resolvedOptions().timeZone);
+      const h=boot(STATE({calendars:[CAL({coverage})]}));await settle();
+      const range=`с 01.11.2026 ${start} до 01.11.2026 ${end} (не включая)`;
+      assert.ok(texts(h.ids.boxes).includes(`покрытие по датам: ${range}, загружено частично (запросов: 1) · Период не загружен полностью; загруженные интервалы: ${range} · событий: 42`),tz);
+    }
+  }finally{
+    process.env.TZ=previous??originalZone;
+    if(previous===undefined)delete process.env.TZ;
+    assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone,originalZone);
+  }
+});
+
 test('покрытие по датам: полное, частичное и неизвестное различаются',async()=>{
-  const from=Date.parse('2026-11-12T00:00:00Z'),to=Date.parse('2027-12-12T00:00:00Z');
-  let h=boot(STATE({calendars:[CAL({coverage:{from,to,covered:[{from,to}],complete:true,calls:12}})]}));await settle();
+  const from=new Date(2026,10,12,12).getTime(),to=new Date(2027,11,12,12).getTime();
+  let h=boot(STATE({calendars:[CAL({last:Date.now()-60000,coverage:{from,to,covered:[{from,to}],complete:true,calls:12}})]}));await settle();
   let t=texts(h.ids.boxes);
-  assert.match(t,/покрытие по датам: 12\.11\.2026 — 12\.12\.2027/);
+  const local=ms=>new Date(ms).toTimeString().replace(/ GMT([+-]\d{2})(\d{2}).*$/,' UTC$1:$2');
+  const start=`12.11.2026 ${local(from)}`,end=`12.12.2027 ${local(to)}`;
+  const windowText=`покрытие по датам: с ${start} до ${end} (не включая)`;
+  assert.ok(t.includes(`${windowText}, загружено полностью`));
   assert.match(t,/загружено полностью/);
   h=boot(STATE({calendars:[CAL({coverage:{from,to,covered:[{from,to:from+86400000},{from:to-86400000,to}],complete:false,calls:9}})]}));await settle();
   t=texts(h.ids.boxes);
-  assert.match(t,/загружено частично \(2 из 9 запросов\)/);
+  assert.ok(t.includes(`${windowText}, загружено частично (запросов: 9) · Период не загружен полностью; загруженные интервалы: с ${start} до 13.11.2026 ${local(from+86400000)} (не включая); с 11.12.2027 ${local(to-86400000)} до ${end} (не включая) · событий: 42`));
   h=boot(STATE({calendars:[CAL()]}));await settle();
   t=texts(h.ids.boxes);
   assert.match(t,/покрытие по датам: неизвестно \(период не загружался\)/);

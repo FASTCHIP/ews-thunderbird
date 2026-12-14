@@ -23,9 +23,9 @@ function response(op,...payload){
   ])])};
 }
 const itemId=id=>T('ItemId',[],{Id:id,ChangeKey:'ck'});
-function calendar({id='one',start,end,zone='Custom Zone',endZone,allDay=true}){
+function calendar({id='one',start,end,zone='Custom Zone',endZone,allDay=true,bounds=[T('Start',start),T('End',end)]}){
   return T('CalendarItem',[
-    itemId(id),T('CalendarItemType','Single'),T('Start',start),T('End',end),
+    itemId(id),T('CalendarItemType','Single'),...bounds,
     T('IsAllDayEvent',String(allDay)),T('IsCancelled','false'),
     ...(zone?[T('StartTimeZone',[],{Id:zone})]:[]),
     ...(endZone?[T('EndTimeZone',[],{Id:endZone})]:[])
@@ -34,27 +34,65 @@ function calendar({id='one',start,end,zone='Custom Zone',endZone,allDay=true}){
 const midnight=offset=>({start:`2026-12-14T00:00:00${offset}`,end:`2026-12-15T00:00:00${offset}`});
 const evening={start:'2026-12-14T20:00:00-05:00',end:'2026-12-15T20:00:00-05:00'};
 
-async function snapshot(events,{sync=false,localZone='UTC'}={}){
+async function snapshot(events,{sync=false,cursor=false,full,localZone='UTC'}={}){
   const documents={GetFolder:response('GetFolder',M('Folders',[T('CalendarFolder',[T('FolderId',[],{Id:folder})])]))};
-  if(sync){
+  if(sync||cursor){
     documents.SyncFolderItems=response('SyncFolderItems',M('SyncState','next'),M('IncludesLastItemInRange','true'),
       M('Changes',events.map(event=>T('Create',[calendar(event)]))));
-  }else{
+  }
+  if(!sync||full){
+    events=full??events;
     documents.FindItem=response('FindItem',M('RootFolder',[
       T('Items',events.map(({id='one'})=>T('CalendarItem',[itemId(id)])))
     ],{IncludesLastItemInRange:'true',TotalItemsInView:String(events.length)}));
     documents.GetItem=response('GetItem',M('Items',events.map(calendar)));
   }
   const calls=[];
-  const result=await Ews.snapshot({email:'calendar@example.invalid',localZone,initialSync:sync,
+  const result=await Ews.snapshot({email:'calendar@example.invalid',localZone,initialSync:sync,cursor,
     from:Date.parse('2026-12-12T00:00:00Z'),to:Date.parse('2026-12-17T00:00:00Z'),
     call:async op=>{calls.push(op);assert.ok(Object.hasOwn(documents,op),`Неожиданный запрос: ${op}`);return op;},
     parser:{parseFromString:op=>documents[op]}});
-  assert.deepEqual(calls,sync?['GetFolder','SyncFolderItems']:['GetFolder','FindItem','GetItem']);
+  assert.deepEqual(calls,['GetFolder',...(sync?['SyncFolderItems']:[]),
+    ...(!sync||full?['FindItem','GetItem']:[]),...(cursor?['SyncFolderItems']:[])]);
   return result;
 }
 const dates=row=>[row.a,row.b];
 const localDates=['2026-12-14','2026-12-15'],nextDates=['2026-12-15','2026-12-16'];
+
+for(const tag of ['Start','End']){
+  const event={...midnight('Z'),allDay:false},value=event[tag.toLowerCase()];
+  const field=T(tag,value),withFields=(...fields)=>({allDay:false,bounds:tag==='Start'
+    ?[...fields,T('End',event.end)]:[T('Start',event.start),...fields]});
+  const nil=v=>({...field,getAttributeNS:(ns,key)=>ns==='http://www.w3.org/2001/XMLSchema-instance'&&key==='nil'?v:null});
+  const long=value.slice(0,-1)+'.'+'0'.repeat(16363)+'Z';
+  const expected=['2026-12-14T00:00:00.000Z','2026-12-15T00:00:00.000Z'];
+  for(const [name,bad,code='InvalidResponse'] of [
+    ['дубликат',withFields(field,T(tag,value))],
+    ['вложенный элемент',withFields({...field,children:[T('Value',value)]})],
+    ['конфликт пространств имён',withFields(field,M(tag,value))],
+    ...[' true ','1','yes',''].map(v=>[`xsi:nil="${v}"`,withFields(nil(v))]),
+    ['нет даты',withFields(),'InvalidDate'],
+    ['лишний символ после длинной даты',withFields(T(tag,long+'!')),'InvalidDate']
+  ]){
+    test(`${tag}: ${name}`,async()=>{
+      await assert.rejects(snapshot([bad]),{code});
+      for(const mode of [{sync:true},{cursor:true}]){
+        const result=await snapshot([bad],{...mode,full:[event]});
+        assert.equal(result.syncState,undefined);
+        assert.deepEqual(Array.from(result.rows,dates),[expected]);
+      }
+    });
+  }
+  test(`${tag}: допустимы xsi:nil=false, 0 и длинная дробная часть`,async()=>{
+    for(const good of [nil(' false '),nil('0'),T(tag,long.slice(0,-1)+'0Z')]){
+      for(const mode of [{sync:true},{cursor:true}]){
+        const result=await snapshot([withFields(good)],mode);
+        assert.equal(result.syncState,'next');
+        assert.deepEqual(Array.from(result.rows,dates),[expected]);
+      }
+    }
+  });
+}
 
 for(const offset of ['+03:00','-05:00']){
   test(`Custom Zone, Start=2026-12-14T00:00:00${offset}: точные даты`,async()=>{
@@ -94,6 +132,34 @@ test('Обычное событие с неизвестной зоной сох�
   const {rows:[row]}=await snapshot([{...evening,allDay:false}]);
   assert.equal(row.dateOnly,false);
   assert.deepEqual(dates(row),['2026-12-15T01:00:00.000Z','2026-12-16T01:00:00.000Z']);
+});
+
+for(const [bound,value] of [
+  ['start','0000-12-14T12:00:00Z'],
+  ['start','2026-02-29T00:15:00+03:00'],
+  ['start','2026-04-31T12:00:00Z'],
+  ['end','2026-12-14T24:00:00Z'],
+  ['end','2026-12-14T12:60:00Z'],
+  ['end','2026-12-14T12:00:60Z'],
+  ['start','2026-12-14T12:00:00+03:60'],
+  ['start','2026-12-14T12:00:00+14:01'],
+  ['end','2026-12-14T12:00:00-14:01'],
+  ['end','2026-12-14T12:00:00-15:00']
+]){
+  test(`Снимок: неверное значение ${bound}=${value} отклоняется до пересчёта в UTC`,async()=>{
+    const event={allDay:false,start:'2026-12-13T00:00:00Z',end:'2026-12-16T00:00:00Z',[bound]:value};
+    await assert.rejects(snapshot([event]),{code:'InvalidDate'});
+  });
+}
+
+test('Снимок: 29 февраля и дробные секунды при переходе через полночь',async()=>{
+  const {rows:[row]}=await snapshot([{allDay:false,start:'2024-02-29T00:15:00.1234567+05:30',end:'2024-02-29T01:00:00Z'}]);
+  assert.deepEqual(dates(row),['2024-02-28T18:45:00.123Z','2024-02-29T01:00:00.000Z']);
+});
+
+test('Снимок: допустимы оба предельных смещения',async()=>{
+  const {rows:[row]}=await snapshot([{allDay:false,start:'2026-12-14T12:00:00+14:00',end:'2026-12-14T12:00:00-14:00'}]);
+  assert.deepEqual(dates(row),['2026-12-13T22:00:00.000Z','2026-12-15T02:00:00.000Z']);
 });
 
 test('SyncFolderItems: после события с неизвестной зоной применяется и следующее',async()=>{

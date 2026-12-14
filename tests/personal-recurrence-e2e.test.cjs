@@ -75,7 +75,7 @@ function dom(omitRecurrence) {
 }
 
 // Заглушка DOMParser отдаёт деревья ответов; SOAP-запросы и разбор деревьев штатные.
-function response({m, t, soap}, op, weekly) {
+function response({m, t, soap}, op, weekly, {location = draft.pLocation, minutes, categoryBlocks = [[]]}) {
   const node = (namespaceURI, localName, content = [], attrs = {}) => ({namespaceURI, localName,
     textContent: typeof content === 'string' ? content : '', children: Array.isArray(content) ? content : [],
     getAttribute: name => attrs[name] ?? null});
@@ -89,10 +89,12 @@ function response({m, t, soap}, op, weekly) {
     const fields = [id];
     if (op === 'GetItem') {
       fields.push(T('ParentFolderId', [], {Id: folder}), T('Subject', draft.pSubject),
-        T('Start', utcStart), T('End', utcEnd), T('Location', draft.pLocation),
+        T('Start', utcStart), T('End', utcEnd), T('Location', location),
         T('CalendarItemType', weekly ? 'RecurringMaster' : 'Single'), T('IsMeeting', 'false'),
         T('IsCancelled', 'false'), T('IsAllDayEvent', 'false'), T('LegacyFreeBusyStatus', 'Busy'),
-        T('Sensitivity', 'Normal'), T('ReminderIsSet', 'false'), T('Categories'));
+        T('Sensitivity', 'Normal'), T('ReminderIsSet', String(minutes !== undefined)));
+      if (minutes !== undefined) fields.push(T('ReminderMinutesBeforeStart', String(minutes)));
+      for (const names of categoryBlocks) fields.push(T('Categories', names.map(name => T('String', name))));
       if (weekly) fields.push(T('Recurrence', [
         T('WeeklyRecurrence', [T('Interval', '1'), T('DaysOfWeek', 'Monday Thursday'), T('FirstDayOfWeek', 'Monday')]),
         T('NumberedRecurrence', [T('StartDate', utcDate), T('NumberOfOccurrences', '5')])
@@ -106,7 +108,7 @@ function response({m, t, soap}, op, weekly) {
   ])])};
 }
 
-async function harness({omitRecurrence = false, weeklyReadback = false} = {}) {
+async function harness({omitRecurrence = false, weeklyReadback = false, readback = {}} = {}) {
   const {$, document} = dom(omitRecurrence);
   const requests = [], apiCalls = [];
   const ctx = vm.createContext({});
@@ -116,7 +118,7 @@ async function harness({omitRecurrence = false, weeklyReadback = false} = {}) {
   const controller = new ctx.MeetingController({
     binding: owner => owner === key ? box : null,
     offline: () => false, ownerStillMatches: candidate => candidate === box, credentials: async () => null,
-    parser: () => ({parseFromString: op => response(ctx.Ews, op, weeklyReadback)}),
+    parser: () => ({parseFromString: op => response(ctx.Ews, op, weeklyReadback, readback)}),
     async call(binding, auth, op, body) {
       requests.push({op, body});
       assert.equal(binding, box);
@@ -213,6 +215,52 @@ test('личный повтор пн/чт на 5 событий: один Create
   await idle();
   assertOps(h, fullOps);
   assert.deepEqual(h.apiCalls, ['inspect', 'personalCreate', 'meetConfirm']);
+});
+
+const unverified = 'Exchange принял запрос. Приглашения не отправлялись. Событие пока не подтверждено чтением. Проверьте календарь.';
+
+for (const {change, readback, fields, xml, reason, retry} of [
+  {change: 'другое место', readback: {location: 'Другой кабинет'}, fields: {}, retry: true,
+    xml: '<t:Location>Кабинет</t:Location>', reason: 'Не удалось подтвердить место события.'},
+  {change: 'нет запрошенных категорий', readback: {categoryBlocks: []}, fields: {pCategories: 'Проект; Архив'},
+    xml: '<t:Categories><t:String>Проект</t:String><t:String>Архив</t:String></t:Categories>',
+    reason: 'Не удалось подтвердить категории события.'},
+  {change: 'другое время напоминания', readback: {minutes: 37}, fields: {pReminder: '0'},
+    xml: '<t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>0</t:ReminderMinutesBeforeStart>',
+    reason: 'Не удалось подтвердить напоминание.'}
+]) {
+  test(`Single после подтверждения Exchange: ${change} в GetItem, причина без значений`, async () => {
+    const h = await harness({readback});
+    for (const [id, value] of Object.entries(fields)) h.set(id, value);
+    await preview(h);
+    await h.confirm();
+    const body = createBody(h);
+    assert.doesNotMatch(body, /<t:Recurrence\b/);
+    assert.ok(body.includes(xml), xml);
+    const status = h.$('status').textContent;
+    if (retry) {
+      for (const [id, value] of Object.entries(draft)) h.set(id, value);
+      await h.submit();
+      assertOps(h, [...fullOps, ...previewOps]);
+      assert.equal(h.$('review').hidden, false);
+      await h.confirm();
+      assertOps(h, [...fullOps, ...previewOps, 'GetFolder', 'GetFolder']);
+      assert.equal(h.$('status').textContent, 'Повторная отправка не выполнялась. Для личного события приглашения не отправляются. Первоначальный результат чтением не подтверждён.');
+    }
+    assert.equal(status, `${unverified}\n${reason}`);
+  });
+}
+
+test('RecurringMaster: два блока Categories не подтверждают запись, без причины о поле или вложениях', async () => {
+  const h = await harness({weeklyReadback: true, readback: {categoryBlocks: [['Проект'], ['Архив']]}});
+  selectWeekly(h);
+  h.set('pCategories', 'Проект');
+  await preview(h);
+  await h.confirm();
+  const body = createBody(h);
+  assert.match(body, /<t:Recurrence><t:WeeklyRecurrence>/);
+  assert.deepEqual(body.match(/<t:Categories>.*?<\/t:Categories>/gs), ['<t:Categories><t:String>Проект</t:String></t:Categories>']);
+  assert.equal(h.$('status').textContent, unverified);
 });
 
 test('повтор для события на весь день не попадает в запрос: причина видна, запись без Recurrence', async () => {

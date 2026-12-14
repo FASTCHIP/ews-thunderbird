@@ -8,7 +8,7 @@ var OrganizerUI=(()=>{
  const run=fn=>{if($('status')&&$('owner'))return work(fn);};
  const writeButtons=['orgChange','orgCancel','occPreview','occCancelPreview','rosterAdd','rosterReset','rosterManualTime','orgMasterClearLocationBtn'];
  let writeWarning='',detailWarning='',recoveryButtons=[],modeOwner=null,modeNotice='',masterEdit=null,masterPreview=null;
- let masterRoster=null,masterRosterPanel=null;
+ let masterRoster=null,masterRosterPanel=null,listGeneration=0;
  const renderWarning=()=>set('orgWarning','textContent',[writeWarning,detailWarning].filter(Boolean).join(' '));
  function writeButton(button,blocked=!!writeWarning){
   if(!button)return;
@@ -57,6 +57,10 @@ var OrganizerUI=(()=>{
  }
  function clearMasterPreview(result=''){
   masterPreview=null;
+  set('orgMasterReviewHeading','hidden',true);
+  set('orgMasterBackBtn','hidden',true);
+  set('orgMasterBackBtn','onclick',null);
+  writeButton($('orgMasterBackBtn'),true);
   set('orgMasterConfirmBtn','hidden',true);
   writeButton($('orgMasterConfirmBtn'),true);
   masterMessage('');
@@ -71,18 +75,67 @@ var OrganizerUI=(()=>{
   syncMasterAvailability();
  }
  function showMasterEdit(key,d,isCurrent){
-  masterEdit={key,id:d.id,stamp:d.stamp,canChange:d.canChange,isCurrent};
+  masterEdit={key,source:$('orgEvent')?.value,id:d.id,stamp:d.stamp,canChange:d.canChange,isCurrent};
   set('orgMasterEdit','hidden',false);
   syncMasterAvailability();
  }
- async function prepareMaster(clearLocation=false){
+ function reviseSeriesEdit(){
+  editRevision++;
+  clearEditNotice();
+ }
+ function masterDraftChanged(){
+  reviseSeriesEdit();
+  clearMasterPreview();syncMasterAvailability();
+ }
+ function leaveMasterPreview(){
+  if(!masterEdit)return;
+  clearEditNotice();
+  if(masterPreview&&!masterPreview.confirming)clearMasterPreview();
+  const card=masterRoster;
+  if(card&&(card.request?card.request.preview:!card.result.hidden)){
+   clearMasterRosterResult(card);syncMasterRoster();
+  }
+ }
+ const masterBlocked=()=>!!(writeWarning||$('writeWarning')?.textContent);
+ const masterUncertain=e=>masterFault(e,'OrganizerUncertain',uncertainRosterMessage);
+ function masterRequest(card){
+  const generation=listGeneration,revision=editRevision,select=$('orgEvent'),option=select?.selectedOptions?.[0];
+  const current=()=>masterEdit===card&&card.isCurrent()&&!masterBlocked()&&revision===editRevision&&
+   select===$('orgEvent')&&option===select?.selectedOptions?.[0];
+  return {generation,current};
+ }
+ function masterOwnerLine(owner){
+  const address=typeof owner==='string'&&!/[\r\n\v\f\u0085\u2028\u2029]/.test(owner)?owner.trim():'';
+  return `Ящик организатора: ${address||'не указан'}`;
+ }
+ async function reviewMaster(opener,clearLocation){
+  const keepsFocus=()=>typeof document!=='undefined'&&(document.activeElement===opener||
+   document.body&&document.activeElement===document.body);
+  const startedHere=keepsFocus();
+  let ready;
+  await run(async()=>{
+   const preview=await prepareMaster(clearLocation);
+   if(!preview||masterPreview!==preview)return;
+   // Правка состава меняет общую ревизию, но не должна мешать отзыву этой сводки.
+   const canDismiss=()=>masterPreview===preview&&!preview.confirming&&masterEditorVisible()&&
+    !(typeof busy!=='undefined'&&busy)&&available('orgMasterBackBtn');
+   set('orgMasterBackBtn','onclick',()=>{
+    if(!canDismiss())return;
+    clearMasterPreview();
+    if(masterEdit?.isCurrent())focusVisible(opener);
+   });
+   if(startedHere&&keepsFocus())ready=()=>canDismiss()&&preview.current()&&available('orgMasterConfirmBtn');
+  });
+  if(ready?.()&&keepsFocus())focusVisible($('orgMasterReviewHeading'));
+ }
+ async function prepareMaster(clearLocation){
   const card=masterEdit;
-  if(writeWarning||!card?.isCurrent()||card.previewPending||masterPreview?.confirming)return;
+  if(masterBlocked()||!card?.isCurrent()||card.previewPending||masterPreview?.confirming)return;
   if(clearLocation){
    if(!masterEditorVisible()||masterUnavailable(card))return;
    set('orgMasterLocation','value','');
   }
-  clearMasterPreview();
+  masterDraftChanged();
   const unavailable=masterUnavailable(card);
   if(unavailable)return masterMessage(unavailable);
   const audience=$('orgMasterAudience')?.value;
@@ -96,14 +149,20 @@ var OrganizerUI=(()=>{
    draft[field]=value;
   }
   if(!('subject' in draft)&&!('location' in draft))return masterMessage('Укажите новую тему или место.');
-  const preview={};masterPreview=preview;
-  const current=()=>masterPreview===preview&&card.isCurrent()&&!writeWarning&&(!clearLocation||masterEditorVisible());
+  const preview=masterRequest(card);masterPreview=preview;
+  const current=()=>masterPreview===preview&&preview.current()&&(!clearLocation||masterEditorVisible());
   card.previewPending=true;
   syncMasterAvailability();
   let view;
   try{view=await api.orgMasterPreview(card.key,card.id,card.stamp,draft);}
   catch(e){
-   if(current())masterMessage(masterFault(e,'MasterNotifyAllRequired')
+   if(!current())return;
+   if(masterUncertain(e)){
+    masterMessage('Есть неподтверждённая операция с серией. Сначала проверьте её без повторной отправки.');
+    await refreshPending(preview.generation,current);
+    return;
+   }
+   masterMessage(masterFault(e,'MasterNotifyAllRequired')
     ?'Для изменения темы или места серии рассылка только изменённым адресатам невозможна: выберите всех участников или режим без писем.'
     :e?.message||'Не удалось получить предпросмотр серии.');
    return;
@@ -114,24 +173,32 @@ var OrganizerUI=(()=>{
    masterMessage('Не удалось получить полный предпросмотр серии.');return;
   }
   const show=value=>value||'не указано';
-  const lines=[`Тема: ${show(view.old.subject)} → ${show(view.values.subject)}`,
+  const lines=[masterOwnerLine(view.owner),
+   `Тема: ${show(view.old.subject)} → ${show(view.values.subject)}`,
    `Место: ${show(view.old.location)} → ${show(view.values.location)}`,
    `Уведомления: ${masterAudiences[view.audience]}.`];
   const groups=view.audienceGroups;
   if(Array.isArray(groups?.notified)&&Array.isArray(groups?.silent)){
    lines.push(`Письмо уйдёт: ${groups.notified.join(', ')||'—'}`,`Без уведомления: ${groups.silent.join(', ')||'—'}`);
+   lines.push(externalNote({recipients:groups.notified}).replace(/^\n/,''));
   }
   lines.push('Ничего не сохранено и не отправлено.');
   masterMessage(lines.join('\n'));
   preview.view=view;
+  set('orgMasterReviewHeading','hidden',false);
+  writeButton($('orgMasterBackBtn'),false);
+  set('orgMasterBackBtn','hidden',false);
   writeButton($('orgMasterConfirmBtn'),false);
   set('orgMasterConfirmBtn','hidden',false);
   set('orgMasterConfirmMessage','hidden',false);
+  return preview;
  }
  async function confirmMaster(){
   const card=masterEdit,preview=masterPreview,view=preview?.view;
-  if(writeWarning||!card?.isCurrent()||masterUnavailable(card)||!view||preview.confirming)return;
+  if(masterBlocked()||!card?.isCurrent()||masterUnavailable(card)||!view||preview.confirming)return;
+  const request=masterRequest(card);
   preview.confirming=true;
+  writeButton($('orgMasterBackBtn'),true);
   writeButton($('orgMasterConfirmBtn'),true);
   syncMasterAvailability();
   const uncertain='Изменение серии в Exchange не подтверждено. Проверьте состояние серии перед новой попыткой.';
@@ -142,16 +209,20 @@ var OrganizerUI=(()=>{
    text=result?.duplicate===true?'Повторная операция изменения серии не выполнялась.':
     verified?'Изменение серии подтверждено чтением Exchange.':uncertain;
   }catch(e){
-   text=e?.code==='BETA_READONLY'||e?.message==='BETA_READONLY'?'В Thunderbird 163 запись в Exchange отключена.':e?.message||uncertain;
+   text=masterUncertain(e)?uncertain:masterFault(e,'BETA_READONLY')?'В Thunderbird 163 запись в Exchange отключена.':e?.message||uncertain;
   }
-  if(masterPreview!==preview||!card.isCurrent()||writeWarning)return;
+  if(masterPreview!==preview||!request.current())return;
+  if(!verified){
+   clearMasterPreview(text);syncMasterAvailability();
+   return refreshPending(request.generation,request.current);
+  }
   const select=$('orgEvent'),id=select.value;
-  if(verified)reset(text);else{clearMasterPreview(text);syncMasterAvailability();}
-  const gen=openGeneration,current=()=>gen===openGeneration&&card.key===$('owner')?.value&&!writeWarning;
+  reset(text);
+  const gen=openGeneration,current=()=>gen===openGeneration&&card.key===$('owner')?.value&&!masterBlocked();
   try{await list(current,false);}catch(e){if(current())throw e;return;}
   if(!current()||![...select.children].some(option=>option.value===id))return;
   select.value=id;
-  if(verified)await open(text);
+  await open(text);
  }
  const masterRosterRoles=[['required','Required','Обязательные участники'],
   ['optional','Optional','Необязательные участники'],['resources','Resource','Ресурсы']];
@@ -160,13 +231,14 @@ var OrganizerUI=(()=>{
  const masterRosterModes={SendToChangedAndSaveCopy:'только добавленные и исключённые адресаты',
   SendToAllAndSaveCopy:'все затронутые адресаты, включая остающихся'};
  const masterRosterReadOnly='В Thunderbird 163 запись в Exchange отключена. Подтверждение состава недоступно.';
+ const uncertainRosterMessage=/^Результат операции пока не подтверждён\./;
  const masterRosterRefusals=[
   ['Stale','Данные серии устарели. Откройте карточку заново.',/^Организатор или Exchange изменил встречу\./],
   ['ErrorStaleObject','Данные серии устарели. Откройте карточку заново.',/^Сервер уже изменил эту версию встречи\./],
   ['OrganizerRights','Нет прав на изменение состава или состав неполон.',/^Нет права на операцию либо Exchange/],
   ['NotOrganizer','Изменять состав может только организатор.',/^Эту команду может выполнить только организатор/],
   ['WrongFolder','Серия не в календаре выбранного ящика.',/^Приглашение находится не в папке выбранного владельца/],
-  ['OrganizerUncertain','Есть неподтверждённая операция. Сначала проверьте её без повторной отправки.',/^Результат операции пока не подтверждён\./],
+  ['OrganizerUncertain','Есть неподтверждённая операция. Сначала проверьте её без повторной отправки.',uncertainRosterMessage],
   ['RosterInvalid','Не удалось проверить состав. Проверьте адреса и роли.',/^Не удалось однозначно определить состав/],
   ['RosterNotifyAllRequired','Для смены ролей отметьте «Уведомить всех участников».'],
   ['NoChange','Состав не изменился.',/^Нет изменений для отправки\./]
@@ -184,6 +256,9 @@ var OrganizerUI=(()=>{
  function clearMasterRosterResult(card){
   if(card.request)card.request.invalidated=true;
   card.token=null;
+  card.preview=null;
+  if(card.back){card.back.onclick=null;card.back.hidden=true;writeButton(card.back,true);}
+  card.message.removeAttribute?.('aria-describedby');
   card.result.hidden=true;
   card.result.replaceChildren();
   card.message.textContent='';
@@ -205,6 +280,8 @@ var OrganizerUI=(()=>{
   card.fields.disabled=!!(reason||card.request);
   writeButton(card.button,!!(reason||card.request));
   if(card.confirm){
+   card.back.hidden=!!(reason||card.request||!card.preview);
+   writeButton(card.back,card.back.hidden);
    card.confirm.hidden=card.result.hidden||!!reason;
    writeButton(card.confirm,!!(reason||card.request||!card.token));
   }
@@ -238,21 +315,27 @@ var OrganizerUI=(()=>{
   button.setAttribute('aria-describedby',message.id);
   const result=elem('div');result.id='orgMasterRosterResult';result.hidden=true;
   const confirm=typeof api.orgMasterConfirm==='function'?elem('button','Подтвердить изменение состава серии'):null;
-  const card={key,id:d.id,stamp:d.stamp,canChange:d.canChange,isCurrent,fields,editors,notify,button,message,result,confirm,
-   request:null,token:null,readOnly:false};
+  const back=confirm?elem('button','Назад, не изменять состав'):null;
+  const card={key,id:d.id,stamp:d.stamp,canChange:d.canChange,isCurrent,fields,editors,notify,button,message,result,back,confirm,
+   initial:Object.fromEntries(Object.entries(editors).map(([name,input])=>[name,input.value])),
+   initialNotify:notify.checked,request:null,token:null,readOnly:false};
   masterRoster=card;
   masterRosterPanel.replaceChildren();
   for(const node of [elem('h3','Состав всей серии'),hint,fields,button,message,result])masterRosterPanel.append(node);
   if(confirm){
+   back.type='button';back.id='orgMasterRosterBackBtn';masterRosterPanel.append(back);
    confirm.type='button';confirm.id='orgMasterRosterConfirmBtn';
    confirm.setAttribute('aria-describedby','orgMasterRosterConfirmText');
    confirm.onclick=()=>run(()=>confirmMasterRoster(card));masterRosterPanel.append(confirm);
   }
   masterRosterPanel.hidden=false;
-  const edited=()=>{if(masterRoster===card){PlannerUI.invalidate?.();clearMasterRosterResult(card);syncMasterRoster();}};
+  const edited=()=>{
+   if(masterRoster!==card)return;
+   reviseSeriesEdit();PlannerUI.invalidate?.();clearMasterRosterResult(card);syncMasterRoster();
+  };
   for(const input of Object.values(editors))input.addEventListener('input',edited);
   notify.addEventListener('change',edited);
-  button.onclick=()=>run(()=>prepareMasterRoster(card));
+  button.onclick=()=>reviewMasterRoster(card);
   syncMasterRoster();
   return card;
  }
@@ -264,11 +347,32 @@ var OrganizerUI=(()=>{
   syncMasterRoster();
   return true;
  }
+ async function reviewMasterRoster(card){
+  const keepsFocus=()=>document.activeElement==null||document.activeElement===card.button||document.activeElement===document.body;
+  const startedHere=keepsFocus();
+  let ready;
+  await run(async()=>{
+   const preview=await prepareMasterRoster(card);
+   if(!preview||preview!==card.preview)return;
+   const current=()=>masterRoster===card&&card.preview===preview&&card.isCurrent()&&!card.request&&
+    !(typeof busy!=='undefined'&&busy)&&!masterBlocked()&&!masterRosterUnavailable(card)&&
+    !$('orgPanel')?.hidden&&!$('orgDetail')?.hidden&&!masterRosterPanel.hidden&&
+    [card.button,card.message,card.result].every(availableElement)&&
+    (!card.confirm||availableElement(card.back)&&availableElement(card.confirm));
+   if(card.back)card.back.onclick=()=>{
+    if(!current())return;
+    clearMasterRosterResult(card);syncMasterRoster();focusVisible(card.button);
+   };
+   if(startedHere&&keepsFocus())ready=current;
+  });
+  if(ready?.()&&keepsFocus())focusVisible(card.message);
+ }
  async function prepareMasterRoster(card){
   if(masterRoster!==card||!card.isCurrent()||card.request||masterRosterUnavailable(card))return;
   if(masterRosterNeedsSlot(card))return;
+  reviseSeriesEdit();
   clearMasterRosterResult(card);
-  const request={};card.request=request;syncMasterRoster();
+  const request={preview:true,generation:listGeneration};card.request=request;syncMasterRoster();
   const current=()=>masterRoster===card&&card.isCurrent()&&!request.invalidated&&!writeWarning;
   const members=Object.fromEntries(Object.entries(card.editors).map(([name,input])=>
    [name,input.value.split(/[,;\n]+/).map(address=>address.trim()).filter(Boolean)]));
@@ -290,6 +394,8 @@ var OrganizerUI=(()=>{
     parent.append(heading);parent.append(ul);
    };
    for(const [name,title] of masterRosterLists)list(audience,title,a[name]);
+   audience.append(elem('p',externalNote({recipients:[...a.added,...a.removed,...a.updates]}).replace(/^\n/,'')));
+   card.result.append(elem('p',masterOwnerLine(view.owner)));
    card.result.append(audience);
    list(card.result,'Перемещения между ролями',a.moved.map(x=>`${x.email} · ${role[x.from]} → ${role[x.to]}`));
    if(card.confirm){
@@ -297,9 +403,24 @@ var OrganizerUI=(()=>{
     text.id='orgMasterRosterConfirmText';card.result.append(text);card.token=view.token;
    }
    card.result.hidden=false;
-   card.message.textContent='Предпросмотр готов. Ничего не сохранено и не отправлено.';card.message.focus?.();
-  }catch(e){if(current()){card.message.textContent=masterRosterError(card,e,'Не удалось получить предпросмотр состава серии.');card.message.focus?.();}}
-  finally{if(card.request===request){card.request=null;if(masterRoster===card)syncMasterRoster();}}
+   card.message.setAttribute('aria-describedby',card.result.id);
+   card.message.textContent='Предпросмотр готов. Ничего не сохранено и не отправлено.';
+   card.preview=request;
+   return request;
+  }catch(e){
+   if(!current())return;
+   card.message.textContent=masterRosterError(card,e,'Не удалось получить предпросмотр состава серии.');
+   card.message.focus?.();
+   if(masterFault(e,'OrganizerUncertain',uncertainRosterMessage))await refreshRosterPending(card,request);
+  }finally{if(card.request===request){card.request=null;if(masterRoster===card)syncMasterRoster();}}
+ }
+ async function refreshRosterPending(card,request){
+  if(card.readOnly)return;
+  return refreshPending(request.generation,()=>masterRoster===card&&card.isCurrent()&&!request.invalidated&&!masterBlocked());
+ }
+ async function refreshPending(generation,current){
+  if(generation!==listGeneration)return;
+  try{await list(current,false,true);}catch{/* Сохраняем прежний список и сообщение о неподтверждённом результате. */}
  }
  async function confirmMasterRoster(card){
   const token=card.token;
@@ -307,7 +428,8 @@ var OrganizerUI=(()=>{
   if(masterRosterNeedsSlot(card))return;
   const checked=!!PlannerUI.guard?.();
   card.token=null;
-  const request={};card.request=request;
+  card.preview=null;
+  const request={generation:listGeneration};card.request=request;
   card.message.textContent='Подтверждение изменения состава серии…';syncMasterRoster();
   const uncertain='Изменение состава серии не подтверждено. Проверьте состояние серии без повторной отправки.';
   let result,error,failed=false;
@@ -324,6 +446,11 @@ var OrganizerUI=(()=>{
    if(card.needsFreshSlot)PlannerUI.invalidate?.();
    card.message.textContent=failed?masterRosterError(card,error,uncertain):duplicate+uncertain;
    card.message.focus?.();
+   if(!failed||masterFault(error,'OrganizerUncertain',uncertainRosterMessage)){
+    card.request=request;syncMasterRoster();
+    try{await refreshRosterPending(card,request);}finally{card.request=null;}
+    if(masterRoster!==card)return;
+   }
   }
   syncMasterRoster();
  }
@@ -361,7 +488,8 @@ var OrganizerUI=(()=>{
   if(next.length)date.setAttribute?.(attr,next.join(' '));
   else date.removeAttribute?.(attr);
  }
- const cancelReviewOpen=()=>typeof pending!=='undefined'&&pending?.kind==='cancel'&&$('review')?.hidden===false;
+ const singleReviewPending=()=>typeof pending!=='undefined'&&(pending?.kind==='cancel'||pending?.kind==='change')&&!pending.proposal;
+ const singleReviewOpen=()=>singleReviewPending()&&$('review')?.hidden===false;
  function focusVisible(el,prepare){
   if(typeof el?.focus!=='function'||el.disabled||el.isConnected===false)return;
   for(let node=el;node;node=node.parentElement){
@@ -370,27 +498,161 @@ var OrganizerUI=(()=>{
   prepare?.(el);
   el.focus();
  }
- function closeCancelReview(){
-  if(!cancelReviewOpen()||typeof resetReview!=='function')return false;
+ function closeSingleReview(){
+  if(!singleReviewPending()||typeof resetReview!=='function')return false;
   resetReview();
   set('reviewText','textContent','');
+  // При отказе от перехода work() не запустится: вернём доступ к выбору ящика.
+  if(typeof lock==='function'&&!busy)lock(false);
   return true;
  }
- function reset(result=''){
-  if(closeCancelReview()){
-   say('');
-   if(typeof lock==='function'&&!busy)lock(false);
+ const singleFields=['orgSubject','orgLocation','orgStart','orgEnd'];
+ const occFields=['occDate','occStart','occEnd','occAudience'];
+ let occEdit=null;
+ function beginOccurrence(select){
+  if(!select?.value)return;
+  occEdit={source:select.value,owner:$('owner')?.value,
+   initial:Object.fromEntries(occFields.map(id=>[id,$(id)?.value]))};
+ }
+ function leaveOccurrencePreview(){
+  if(typeof invalidateOccurrencePreview==='function')invalidateOccurrencePreview();
+ }
+ function reviseOccurrence(){
+  // Первая строка списка может быть выбрана браузером без события change.
+  const select=$('orgEvent');
+  if(!occEdit&&select?.value)occEdit={source:select.value,owner:$('owner')?.value,initial:{}};
+  reviseSeriesEdit();
+ }
+ let initialEdit=null,lastEdit=null,editRevision=0;
+ const available=id=>availableElement($(id));
+ function availableElement(el){
+  // На время inspect общий lock отключает поля, но их значения по-прежнему важны.
+  if(!el||el.readOnly||el.disabled&&!(typeof busy!=='undefined'&&busy)||el.isConnected===false)return false;
+  for(let node=el;node;node=node.parentElement)if(node.hidden)return false;
+  return true;
+ }
+ function unsavedEdit(){
+  // При выборе другой строки или проверке ящика селектор временно не совпадает с карточкой.
+  if(masterEdit){
+   if(writeWarning||masterUnavailable(masterEdit)||$('orgPanel')?.hidden)return editKey({});
+   const changes={};
+   if(masterEditorVisible()&&available('orgMasterEdit')){
+    for(const id of [...Object.values(masterFields),'orgMasterAudience']){
+     if(available(id)&&$(id).value)changes[id]=$(id).value;
+    }
+   }
+   const card=masterRoster;
+   if(card&&!masterRosterUnavailable(card)&&availableElement(masterRosterPanel)){
+    for(const [name,input] of Object.entries(card.editors)){
+     if(availableElement(input)&&input.value!==card.initial[name])changes[name]=input.value;
+    }
+    if(availableElement(card.notify)&&card.notify.checked!==card.initialNotify)changes.notifyAll=card.notify.checked;
+   }
+   return editKey(changes,'series:');
   }
+  if(!initialEdit||!active||writeWarning||!available('orgDetail'))return editKey({});
+  const changes={};
+  const compare=id=>{
+   if(available(id)&&$(id).value!==initialEdit[id])changes[id]=$(id).value;
+  };
+  if(active.canChange&&available('orgEdit')){
+   singleFields.forEach(compare);
+   if(available('rosterPanel')){
+    compare('rosterEmail');
+    if(RosterUI.changed?.()){
+     changes.members=['Required','Optional','Resource'].map(role=>RosterUI.list(role));
+     if(available('rosterNotifyAll'))changes.notifyAll=$('rosterNotifyAll').checked;
+    }
+   }
+  }
+  if(active.canCancel&&available('orgCancelBox'))compare('orgReason');
+  return editKey(changes);
+ }
+ function editKey(changes,prefix=''){
+  if(occEdit&&!writeWarning&&!$('orgPanel')?.hidden&&available('occBox')){
+   const fields=occFields.filter(id=>available(id)&&$(id).value!==(occEdit.initial[id]??''));
+   if(fields.length){
+    prefix=prefix&&Object.keys(changes).length?'series+occ:':'occ:';
+    for(const id of fields)changes[id]=$(id).value;
+   }
+  }
+  // Наружу отдаём только номер ревизии, без содержимого полей и адресов.
+  const snapshot=Object.keys(changes).length?JSON.stringify(changes):null;
+  if(snapshot!==lastEdit){lastEdit=snapshot;editRevision++;}
+  return snapshot===null?null:prefix+editRevision;
+ }
+ function clearEditNotice(){
+  if(typeof pendingSwitch!=='undefined'&&pendingSwitch?.edit!=null){pendingSwitch=null;hideSwitch();}
+ }
+ function navigateEditor(id,proceed){
+  const select=$('orgEvent'),changing=id==='orgEvent',target=select?.value;
+  const locked=typeof busy!=='undefined'&&busy;
+  leaveOccurrencePreview();
+  if(locked&&occEdit&&!masterEdit&&!initialEdit){
+   if(changing)select.value=occEdit.source;
+   return;
+  }
+  if(masterEdit){
+   leaveMasterPreview();
+   if(locked||masterRoster?.request&&!masterRoster.request.preview){
+    if(changing)select.value=masterEdit.source;
+    syncMasterAvailability();return;
+   }
+  }
+  if(locked&&initialEdit&&typeof pending!=='undefined'&&pending){
+   if(changing)select.value=initialEdit.source;
+   return;
+  }
+  if(!locked&&initialEdit&&closeSingleReview())say('');
+  const edit=unsavedEdit();
+  if(edit==null)return proceed();
+  const context=masterEdit||initialEdit||occEdit,source=context.source,owner=masterEdit?masterEdit.key:context.owner;
+  if(changing)select.value=source;
+  if(masterEdit)syncMasterAvailability();
+  // Откат выбора не должен оживить уже запрошенный предпросмотр.
+  if(locked){if(changing)openGeneration++;else return;}
+  clearEditNotice();
+  if(typeof warnSwitch!=='function'||!select||select.value!==source||owner!==$('owner')?.value)return;
+  const gen=openGeneration,card=active;
+  const action=id==='orgPending'?'проверить результат операции без повторной отправки':
+   changing?'выбрать другую встречу':id==='orgLoad'?'открыть встречу заново':'обновить список встреч';
+  const navigate=()=>{
+   if(gen!==openGeneration||active!==card||owner!==$('owner')?.value||select!==$('orgEvent')||select.value!==source)return;
+   if(edit!==unsavedEdit())return;
+   const rows=Array.from(select.options??select.children??[]);
+   if(![source,target].every(value=>value&&rows.some(row=>row.value===value)))return;
+   if(changing)select.value=target;
+   return proceed();
+  };
+  const occurrence=edit.includes('occ:');
+  warnSwitch({edit,origin:bound,epoch,action,navigate},
+   occurrence?`Чтобы ${action}, нужно отбросить несохранённые изменения ${edit.startsWith('series+')?'серии и ':''}экземпляра.`:
+   masterEdit?`Чтобы ${action}, нужно отбросить несохранённые изменения серии.`:
+   `Чтобы ${action}, нужно отбросить несохранённые изменения встречи, включая причину отмены.`,
+   occurrence?'Остаться в редакторе экземпляра':masterEdit?'Остаться в редакторе серии':'Остаться в редакторе встречи');
+ }
+ function reset(result=''){
+  clearEditNotice();
+  leaveOccurrencePreview();
+  occEdit=null;
+  for(const id of occFields)set(id,'value','');
+  initialEdit=lastEdit=null;
+  for(const id of singleFields)set(id,'value','');
+  if(closeSingleReview())say('');
   openGeneration++;active=null;resetMasterEdit(result);resetMasterRoster();RosterUI.clear();PlannerUI.setEdit(null);for(const id of ['orgDetail','orgEdit','orgCancelBox']){const el=$(id);if(el)el.hidden=true;}set('orgRoster','hidden',false);const cancel=$('orgCancelBox'),reason=$('orgReason');if(cancel)cancel.open=false;if(reason)reason.value='';detailWarning='';renderWarning();set('orgAbout','textContent','');set('occMessage','textContent','');showOccFutureNotice(false);$('orgRoster')?.tBodies?.[0]?.replaceChildren();}
  function selectMeeting(select){
-  reset();
   const row=select?.selectedOptions?.[0]?.dataset;
+  const explicit=!occEdit&&isSeriesRow(row)?$('occDate')?.value:'';
+  reset();
+  beginOccurrence(select);
   if(!isSeriesRow(row))return;
   showOccFutureNotice(true);
   const box=$('occBox');if(!box)return;
   box.hidden=false;box.open=true;
   const date=$('occDate');if(!date)return;
-  if(date.value===''&&row.start&&row.startTz){
+  if(explicit)date.value=explicit;
+  else if(row.dateOnly==='true')date.value=recDate(row.start)?row.start:'';
+  else if(date.value===''&&row.start&&row.startTz){
    // Это только подсказка: у перенесённого исключения исходная дата может отличаться.
    const start=Date.parse(row.start);
    if(Number.isFinite(start))try{
@@ -399,38 +661,79 @@ var OrganizerUI=(()=>{
     date.value=part('year')+'-'+part('month')+'-'+part('day');
    }catch(e){if(!(e instanceof RangeError))throw e;}
   }
+  if(occEdit&&!explicit)occEdit.initial.occDate=date.value;
   date.focus?.();
  }
  async function reloadAndReport(text,report=say){reset();try{await list(null,false);}catch{text+=' Не удалось обновить список встреч: строки могут быть неактуальны.';}report(text);}
- async function list(guard,showEmpty=true){const k=$('owner')?.value,select=$('orgEvent'),pending=$('orgPending');select?.replaceChildren();pending?.replaceChildren();recoveryButtons=[];
-  const current=()=>k===$('owner')?.value&&(!guard||guard());
-  const mode=updateWriteMode(current);if(mode&&!await mode)return;
+ async function list(guard,showEmpty=true,pendingOnly=false){
+  const k=$('owner')?.value,select=$('orgEvent'),pending=$('orgPending');
+  if(pendingOnly&&(!pending||!guard?.()))return;
+  const generation=++listGeneration,buttons=[],boxes=[];
+  if(!pendingOnly){select?.replaceChildren();pending?.replaceChildren();recoveryButtons=buttons;}
+  const current=()=>generation===listGeneration&&k===$('owner')?.value&&(!guard||guard())&&
+   (!pendingOnly||pending===$('orgPending')&&select===$('orgEvent'));
+  function bindRecovery(box,button,recover){
+   buttons.push(button);writeButton(button);
+   box.append(button);if(pendingOnly)boxes.push(box);else pending?.append(box);
+   let checking=false;
+   const availableNow=()=>!writeWarning&&!$('writeWarning')?.textContent&&k===$('owner')?.value&&
+    recoveryButtons.includes(button)&&pending===$('orgPending')&&button.isConnected!==false&&
+    Array.from(pending?.children??[]).includes(box)&&Array.from(box.children).includes(button);
+   button.onclick=()=>{
+    if(checking||!availableNow())return;
+    if(button.disabled){if(typeof busy!=='undefined'&&busy)leaveMasterPreview();return;}
+    const gen=openGeneration,card=active,value=select.value;
+    const option=()=>Array.from(select.options??select.children??[]).find(row=>row.value===value);
+    const selected=option();
+    // Проверяем ту же карточку и строку и после подтверждения, и после чтения.
+    const sameCard=()=>availableNow()&&gen===openGeneration&&card===active&&
+     select===$('orgEvent')&&select.value===value&&option()===selected;
+    return navigateEditor('orgPending',async()=>{
+     if(checking||button.disabled||!sameCard())return;
+     const edit=unsavedEdit(),stillCurrent=()=>sameCard()&&edit===unsavedEdit();
+     checking=true;
+     try{await run(()=>recover(stillCurrent));}finally{checking=false;}
+    });
+   };
+  }
+  if(!pendingOnly){const mode=updateWriteMode(current);if(mode&&!await mode)return;}
   if(!k||!select)return;const r=await api.orgList(k);if(!current())return;
-  for(const v of r.items){const o=elem('option',new Date(v.start).toLocaleString()+' — '+v.title);o.value=v.id;o.dataset.title=v.title;o.dataset.start=v.start;const type=v.type??v.itemType,tz=v.seriesTimeZone??v.startTz;if(type)o.dataset.type=type;if(tz)o.dataset.startTz=tz;select.append(o);}
+  if(!pendingOnly)for(const v of r.items){
+   const o=elem('option');let when;
+   if(v.dateOnly===true){
+    o.dataset.dateOnly='true';
+    when=(recDate(v.start)?v.start:'—')+' (весь день)';
+   }else{
+    const start=new Date(v.start);
+    when=Number.isFinite(start.getTime())?localInstant(start):'—';
+   }
+   o.textContent=when+' — '+v.title;
+   o.value=v.id;o.dataset.title=v.title;o.dataset.start=v.start;
+   const type=v.type??v.itemType,tz=v.seriesTimeZone??v.startTz;
+   if(type)o.dataset.type=type;if(tz)o.dataset.startTz=tz;
+   select.append(o);
+  }
   for(const p of r.pending){
    if(!p)continue;
-   const master=p.kind==='masterChange',title=p.title?' «'+p.title+'»':'',date=p.start?new Date(p.start).toLocaleString():'';
+   const rosterChange=p.kind==='masterRosterChange',master=rosterChange||p.kind==='masterChange';
+   const scope=rosterChange?'состава участников всей серии':'всей серии';
+   const title=p.title?' «'+p.title+'»':'',date=p.start?new Date(p.start).toLocaleString():'';
    const box=elem('p',master
-    ?'Изменение всей серии не подтверждено: Exchange мог применить его. Повторно не отправляется; проверьте серию в календаре и «Отправленных»'+(title||date?'. Серия'+title+(date?' ('+date+')':'')+'.':'')+' '
+    ?'Изменение '+scope+' не подтверждено: Exchange мог применить его. Повторно не отправляется; проверьте серию в календаре и «Отправленных»'+(title||date?'. Серия'+title+(date?' ('+date+')':'')+'.':'')+' '
     :(p.kind==='cancel'?'Отмена':'Изменение')+title+(date?' (встреча '+date+')':'')+' — результат ещё не подтверждён. ');
    const b=elem('button','Проверить без повторной отправки');b.type='button';b.dataset.item=p.id;
-   recoveryButtons.push(b);writeButton(b);
-   let checking=false;
-   b.onclick=master?async()=>{
-    if(writeWarning||checking||k!==$('owner')?.value||!recoveryButtons.includes(b))return;
-    checking=true;
-    try{await run(async()=>{
+   bindRecovery(box,b,master?async stillCurrent=>{
      // В списке может быть экземпляр, а в pending — идентификатор мастера.
      const id=masterEdit?.id===p.id&&masterEdit.isCurrent()?select.value:'';
-     const gen=openGeneration;
-     const result=await api.orgRecover(k,p.id);
-     if(gen!==openGeneration||k!==$('owner')?.value||writeWarning)return;
+     let result;
+     try{result=await api.orgRecover(k,p.id);}catch(e){if(stillCurrent())throw e;return;}
+     if(!stillCurrent())return;
      const verified=result?.verified===true,retry=result?.applied===false&&result?.retry===true;
      const text=result?.verified===false&&result?.missingChangeKey===true
       ?'Exchange не вернул ChangeKey серии — результат не подтверждён. Повторной отправки не было.'
-      :verified?'Изменение всей серии подтверждено чтением Exchange. Повторной отправки не было.'
-      :retry?'Изменение всей серии не применилось. Можно проверить заново без повторной отправки.'
-      :'Результат изменения всей серии не подтверждён. Проверьте серию в календаре и «Отправленных».';
+      :verified?'Изменение '+scope+' подтверждено чтением Exchange. Повторной отправки не было.'
+      :retry?'Изменение '+scope+' не применилось. Можно проверить заново без повторной отправки.'
+      :'Результат изменения '+scope+' не подтверждён. Проверьте серию в календаре и «Отправленных».';
      if(!id||(!verified&&!retry))return reloadAndReport(text);
      reset();
      const reopenedGen=openGeneration,current=()=>reopenedGen===openGeneration&&k===$('owner')?.value&&!writeWarning;
@@ -443,26 +746,38 @@ var OrganizerUI=(()=>{
      if(![...select.children].some(option=>option.value===id))return;
      select.value=id;
      await open();
-    });}finally{checking=false;}
-   }:()=>{if(writeWarning)return;return run(async()=>{const unknown='Результат операции неизвестен. Ничего не отправлялось повторно. Проверьте состояние повторным чтением Exchange.';let result;
+   }:async stillCurrent=>{
+    const unknown='Результат операции неизвестен. Ничего не отправлялось повторно. Проверьте состояние повторным чтением Exchange.';let result;
     try{result=await api.orgRecover(k,p.id);}catch(e){
+     if(!stillCurrent())return;
      // API уже объясняет неопределённость для этих исходов и может не передать код.
      if(/не подтверждён\./.test(e?.message||''))throw e;
      say(unknown+(e?.message?' '+e.message:''));return;
     }
-    await reloadAndReport(result?.missingChangeKey===true?'Результат операции не подтверждён: Exchange не вернул версию встречи. Ничего не отправлялось повторно.':result?.verified===true?(result.kind==='cancel'?'Отмена проверена':'Изменение проверено')+' чтением Exchange. Повторного уведомления не было.':result?.retry===true?'Встреча в Exchange не изменилась. Ничего не отправлялось повторно. Повторная отправка возможна только вручную.':unknown);});};
-   box.append(b);pending?.append(box);}const occ=await api.occPending(k);if(!current())return;for(const p of occ){const box=elem('p',(p.kind==='occCancel'?'Отмена экземпляра':'Изменение экземпляра')+' '+(p.date||'')+(p.title?' «'+p.title+'»':'')+' — результат не подтверждён. '),btn=elem('button','Проверить чтением');btn.type='button';
-   recoveryButtons.push(btn);writeButton(btn);
-   btn.onclick=()=>{if(writeWarning)return;return run(async()=>{
+    if(!stillCurrent())return;
+    await reloadAndReport(result?.missingChangeKey===true?'Результат операции не подтверждён: Exchange не вернул версию встречи. Ничего не отправлялось повторно.':result?.verified===true?(result.kind==='cancel'?'Отмена проверена':'Изменение проверено')+' чтением Exchange. Повторного уведомления не было.':result?.retry===true?'Встреча в Exchange не изменилась. Ничего не отправлялось повторно. Повторная отправка возможна только вручную.':unknown);
+   });
+  }
+  const occ=await api.occPending(k);if(!current())return;for(const p of occ){const box=elem('p',(p.kind==='occCancel'?'Отмена экземпляра':'Изменение экземпляра')+' '+(p.date||'')+(p.title?' «'+p.title+'»':'')+' — результат не подтверждён. '),btn=elem('button','Проверить чтением');btn.type='button';
+   bindRecovery(box,btn,async stillCurrent=>{
     let x;
     try{x=await api.occRecover(k,p.id,p.index,p.date);}catch{/* Ошибка чтения не подтверждает результат. */}
+    if(!stillCurrent())return;
     let text='Результат операции неизвестен. Ничего не отправлялось повторно. Проверьте состояние повторным чтением Exchange.';
     if(x!==null&&typeof x==='object'&&(p.kind==='occCancel'||p.kind==='occChange')){
      if(x.retry===true&&x.applied===false)text='При чтении состояние экземпляра совпало с исходным. Блокировка снята. Повтор возможен только вручную, с новым подтверждением.';
      else if(x.applied===true&&(!('retry' in x)||x.retry===false))text=(p.kind==='occCancel'?'Отмена экземпляра уже применена на сервере.':'Экземпляр уже изменён на сервере.')+' Повторной отправки не было.';
     }
     await reloadAndReport(text);
-   });};box.append(btn);pending?.append(box);}if(showEmpty&&!r.items.length&&!r.pending.length&&!occ.length)say('В выбранном рабочем календаре нет ваших отправленных встреч.');}
+   });
+  }
+  if(pendingOnly){
+   if(!current())return;
+   pending.replaceChildren();recoveryButtons=buttons;
+   for(const box of boxes)pending.append(box);
+  }
+  if(showEmpty&&!r.items.length&&!r.pending.length&&!occ.length)say('В загруженной копии календаря отправленных встреч не найдено. За пределами загруженного периода встречи могут быть.');
+ }
  const weekdays={Monday:'Понедельник',Tuesday:'Вторник',Wednesday:'Среда',Thursday:'Четверг',Friday:'Пятница',Saturday:'Суббота',Sunday:'Воскресенье'};
  const months={January:'январь',February:'февраль',March:'март',April:'апрель',May:'май',June:'июнь',July:'июль',August:'август',September:'сентябрь',October:'октябрь',November:'ноябрь',December:'декабрь'};
  const positions={First:'1-й',Second:'2-й',Third:'3-й',Fourth:'4-й',Last:'последний'};
@@ -479,10 +794,13 @@ var OrganizerUI=(()=>{
   // а в режиме чтения (включая TB163) остаётся только просмотр.
   const lines=['Мастер серии'+(d.canChange===true&&!writeWarning?' — изменение темы и места':' — только чтение'),`Тема: ${d.subject}`,`Организатор: ${d.owner}`,`${d.startLocal} — ${d.endLocal} (${d.startTz})`,
    `Место: ${d.location||'не указано'}`,'Повтор: '+pattern.join('; '),'Границы: '+bounds,
-   e.modified||e.deleted?`Исключения: изменённых: ${e.modified}, удалённых: ${e.deleted}`:'Исключений нет',
-   // Даты исключений уже посчитаны контроллером; без них счётчик бесполезен для организатора.
-   ...(Array.isArray(d.exceptionLines)?d.exceptionLines:[]),
-   'Известные адреса: '+(d.roster.addresses.join(', ')||'—')];
+   e.modified||e.deleted?`Исключения: изменённых: ${e.modified}, удалённых: ${e.deleted}`:'Исключений нет'];
+  if(Array.isArray(d.exceptionLines)&&d.exceptionLines.length){
+   let zone;
+   try{zone=Intl.DateTimeFormat().resolvedOptions().timeZone;}catch{}
+   lines.push('Даты исключений — часовой пояс компьютера'+(zone?': '+zone:''),...d.exceptionLines);
+  }
+  lines.push('Известные адреса: '+(d.roster.addresses.join(', ')||'—'));
   if(d.roster.resources.length)lines.push('Ресурсы: '+d.roster.resources.join(', '));
   for(const id of ['orgSubject','orgLocation','orgStart','orgEnd'])set(id,'value','');
   set('orgRoster','hidden',true);set('orgAbout','textContent',lines.join('\n'));
@@ -495,13 +813,22 @@ var OrganizerUI=(()=>{
   showMasterEdit(key,d,isCurrent);
   return showMasterRoster(key,d,isCurrent);
  }
- function allDayDates(start,end){
+ function allDayDates(days){
+  const {start,end}=days??{},unknown='Весь день: —';
+  if(typeof start!=='string'||typeof end!=='string')return unknown;
+  const first=recDate(start),last=recDate(end);
+  if(!first||!last||last<=first)return unknown;
   const date=iso=>iso.slice(0,10).split('-').reverse().join('.');
-  const last=new Date(end);last.setUTCDate(last.getUTCDate()-1);
+  last.setUTCDate(last.getUTCDate()-1);
   const firstDate=date(start),lastDate=date(last.toISOString());
   return 'Весь день: '+firstDate+(firstDate===lastDate?'':' — '+lastDate);
  }
- async function open(result=''){reset(result);const k=$('owner')?.value,id=$('orgEvent')?.value,gen=openGeneration;if(!k||!id)throw Error('Выберите отправленную встречу из своего календаря.');
+ async function open(result=''){
+  const select=$('orgEvent'),k=$('owner')?.value,id=select?.value;
+  const hint=occEdit&&occEdit.owner===k&&occEdit.source===id&&occEdit.initial.occDate;
+  reset(result);const gen=openGeneration;if(!k||!id)throw Error('Выберите отправленную встречу из своего календаря.');
+  if(hint)set('occDate','value',hint);
+  beginOccurrence(select);
   const isCurrent=()=>gen===openGeneration&&k===$('owner')?.value&&id===$('orgEvent')?.value;
   let d;
   try{
@@ -515,27 +842,101 @@ var OrganizerUI=(()=>{
    showMasterEdit(k,d,isCurrent);
   }
 
-  active=d;const when=d.allDay===true?allDayDates(d.start,d.end):dates(d.start,d.end);
+  active=d;const when=d.allDay===true?allDayDates(d.allDayDates):timedInvitationRange(d.start,d.end);
   set('orgAbout','textContent',`${d.subject}\nОрганизатор: ${d.owner}\n${when}${d.location?'\nМесто: '+d.location:''}`);for(const p of d.att){const tr=elem('tr');tr.dataset.email=p.email;for(const text of [p.name&&p.name!==p.email?`${p.name} · ${p.email||'адрес не определён'}`:p.email||'Адрес не определён',role[p.role],status[p.status]||'Нет данных',p.time?new Date(p.time).toLocaleString():'—'])tr.append(elem('td',text));$('orgRoster')?.tBodies?.[0]?.append(tr);}set('orgDetail','hidden',false);
   const pendingWarning=d.pending?'Есть неподтверждённая операция.'+(writeWarning?'':' Проверьте её без повторной отправки.'):'';
   detailWarning=d.allDay===true?'Встреча на весь день: изменение и отмена из этого окна недоступны'+(pendingWarning?'. '+pendingWarning:''):
    pendingWarning||(!d.complete?'Не все адреса удалось подтвердить. Доступен только просмотр.':(!d.canChange||!d.canCancel)?'Некоторые операции недоступны для этой встречи или учётной записи.':'');renderWarning();
   if(writeWarning||d.allDay===true)return;
-  set('orgEdit','hidden',!d.canChange);set('orgCancelBox','hidden',!d.canCancel);set('orgSubject','value',d.subject);set('orgLocation','value',d.location);set('orgStart','value',formatLocal(new Date(d.start)));set('orgEnd','value',formatLocal(new Date(d.end)));RosterUI.start(d);if(d.canChange)PlannerUI.setEdit(d);}
+  set('orgEdit','hidden',!d.canChange);set('orgCancelBox','hidden',!d.canCancel);set('orgSubject','value',d.subject);set('orgLocation','value',d.location);set('orgStart','value',formatLocal(new Date(d.start)));set('orgEnd','value',formatLocal(new Date(d.end)));RosterUI.start(d);if(d.canChange)PlannerUI.setEdit(d);
+  if(!masterEdit&&(d.canChange||d.canCancel))initialEdit={source:id,owner:k,...Object.fromEntries(
+   [...singleFields,'orgReason','rosterEmail'].map(id=>[id,$(id)?.value]))};
+ }
+
+ const singleNotice='Результат операции пока не подтверждён. Повторной рассылки не будет. Используйте «Проверить без повторной отправки» и сверьтесь с календарём и отправленными сообщениями в Exchange.';
+ const singleUncertain=e=>e?.code==='OrganizerUncertain'||(e?.code===undefined&&
+  (typeof e==='string'?e:e?.message)===singleNotice);
+ function singleRequest(){
+  if(!initialEdit||masterEdit)return;
+  const {owner,source}=initialEdit,card=active,gen=openGeneration,select=$('orgEvent');
+  const selected=()=>select?.selectedOptions?select.selectedOptions[0]:
+   Array.from(select?.options??select?.children??[]).find(o=>o.value===source);
+  const option=selected(),origin=typeof epoch==='undefined'?null:epoch;
+  const sameOwner=()=>owner===$('owner')?.value&&(origin===null||origin===epoch)&&!$('orgPanel')?.hidden;
+  const fields=[...singleFields,'orgReason','rosterEmail'];
+  const snapshot=()=>JSON.stringify([fields.map(id=>$(id)?.value),$('rosterNotifyAll')?.checked,
+   ['Required','Optional','Resource'].map(role=>RosterUI.list?.(role))]);
+  const draft=snapshot();
+  const sameCard=()=>sameOwner()&&gen===openGeneration&&card===active;
+  const current=()=>sameCard()&&select===$('orgEvent')&&
+   source===select?.value&&option===selected()&&!masterBlocked()&&
+   (typeof meetingWritesBlocked!=='function'||!meetingWritesBlocked())&&draft===snapshot();
+  return {sameOwner,sameCard,current,generation:listGeneration};
+ }
+ async function reportSingle(request,confirmed){
+  const {current,sameOwner,generation}=request;
+  if(!sameOwner())return;
+  if(request.sameCard())PlannerUI.invalidate?.();
+  if(current()&&generation===listGeneration){
+   const read=refreshPending(generation,current),reading=listGeneration;
+   await read;
+   if(current()&&reading===listGeneration){
+    say(singleNotice);
+    focusVisible($('status'),el=>el.setAttribute?.('tabindex','-1'));
+    return;
+   }
+  }
+  // Правки отменяют чтение журнала, но не предупреждение об уже отправленной операции.
+  if(confirmed&&sameOwner())say(singleNotice);
+ }
+
  function originalOrDate(el,old){return el.value===formatLocal(new Date(old))&&!PlannerUI.guard()?old:localIso(el);}
- async function prepare(kind){if(writeWarning)return;const d=active,k=$('owner')?.value,gen=openGeneration;if(!d||!k)throw Error('Откройте встречу заново.');let g=null,v;
+ async function prepare(kind,keepsFocus){if(writeWarning)return;const d=active,k=$('owner')?.value,gen=openGeneration;if(!d||!k)throw Error('Откройте встречу заново.');let g=null,v;
   if(d.allDay===true||!(kind==='cancel'?d.canCancel:d.canChange))return;
+  if(typeof pendingSwitch!=='undefined'&&pendingSwitch?.navigate)clearEditNotice();
   if(kind==='cancel'){const reason=$('orgReason');if(!reason)throw Error('Откройте встречу заново.');v={reason:reason.value};}
   else{const subject=$('orgSubject'),location=$('orgLocation'),start=$('orgStart'),end=$('orgEnd');if(!subject||!location||!start||!end)throw Error('Откройте встречу заново.');g=PlannerUI.guard();v={subject:subject.value,location:location.value,start:g?localIso(start):originalOrDate(start,d.start),end:g?localIso(end):originalOrDate(end,d.end)};const members=RosterUI.draft();if(members){v.members=members;if($('rosterNotifyAll')?.checked)v.notifyAll=true;}}
- const current=()=>gen===openGeneration&&k===$('owner')?.value&&d===active;
+ const generation=reviewGeneration,previous=pending;
+ const current=(expected=previous)=>gen===openGeneration&&k===$('owner')?.value&&d===active&&
+  generation===reviewGeneration&&pending===expected;
+ const request=singleRequest();
+ let view;
  try{
-  const view=await api.orgPreview(k,d.id,d.stamp,kind,v,g||{});
+  const manual=kind==='change'&&!g&&RosterUI.manual?.();
+  view=await api.orgPreview(k,d.id,d.stamp,kind,v,g||{});
+  // Скрытие формы может сбросить фокус с выбранного пользователем элемента на body.
+  const canFocus=keepsFocus?.();
   if(!current())return;
   review(view);
- }catch(e){if(!current())return;if(g)PlannerUI.invalidate();throw e;}
+  if(manual&&view.kind==='change'&&!view.proposal)
+   $('reviewText').textContent+='\nВремя выбрано вручную без проверки занятости.';
+  if(request&&view?.kind===kind&&!view.proposal&&typeof singleReviews!=='undefined')
+   singleReviews.set(view,e=>singleUncertain(e)&&reportSingle(request,true));
+  if(canFocus&&view?.kind===kind&&!view.proposal){
+   const text=$('reviewText')?.textContent;
+   return ()=>current(view)&&singleReviewOpen()&&text&&available('reviewText')&&$('reviewText').textContent===text&&keepsFocus();
+  }
+ }catch(e){
+  // При ошибке отображения review уже мог установить pending.
+  if(!current()&&!current(view))return;
+  if(view&&pending===view)closeSingleReview();
+  if(request&&singleUncertain(e))return reportSingle(request,false);
+  if(g)PlannerUI.invalidate();throw e;
  }
- function reviewOrg(v){const c=v.kind==='cancel',a=v.old;let lines=[c?'Отмена встречи для всех участников':'Обновление существующей встречи',`Ящик организатора: ${v.owner}`];if(c)lines.push(`Тема: ${a.subject}`,dates(a.start,a.end),`Причина: ${v.reason||'не указана'}`);else{lines.push(`Тема: ${v.subject}`);if(a.subject!==v.subject)lines.push(`Прежняя тема: ${a.subject}`);if(a.start!==v.start||a.end!==v.end)lines.push(`Было: ${dates(a.start,a.end)}`,`Будет: ${dates(v.start,v.end)}`);else lines.push(dates(v.start,v.end));if(a.location!==v.location)lines.push(`Место: ${a.location||'не указано'} → ${v.location||'не указано'}`);if(v.proposal){lines.push(`Предложил участник: ${v.proposal.from||'адрес не определён'}`+(v.proposal.responseType&&v.proposal.responseType!=='Unknown'?` (ответ: ${status[v.proposal.responseType]||'нет данных'})`:''),'Принятие изменит время для всех и разошлёт обновление всем участникам.');}}
-  if(c&&RosterUI.changed())lines.push('Черновые изменения состава не применены. Отмена адресована сохранённым участникам.');if(v.audience){const a=v.audience;lines.push(a.mode==='SendToChangedAndSaveCopy'?'Рассылка: только добавленным и исключённым адресатам.':'Рассылка: всем затронутым адресатам, включая остающихся.');for(const [title,arr] of [['Приглашение',a.added],['Отмена участия',a.removed],['Обновление',a.updates],['Без письма',a.silent]])lines.push(title+': '+(arr.join(', ')||'—'));for(const x of a.moved)lines.push('Смена роли: '+x.email+' · '+role[x.from]+' → '+role[x.to]);}else lines.push('Получатели: '+v.recipients.join(', '));if(v.resources.length)lines.push('Ресурсы: '+v.resources.join(', '));if(v.optionalConflicts?.length)lines.push('Необязательным участникам время может не подойти: '+v.optionalConflicts.join(', '));const text=$('reviewText'),send=$('send'),controls=$('controls'),panel=$('review');if(!text||!send||!controls||!panel)throw Error('Не удалось показать подтверждение.');text.textContent=lines.join('\n');send.textContent=c?'Отменить встречу и уведомить всех':v.audience?.mode==='SendToChangedAndSaveCopy'?'Обновить состав и уведомить изменённых адресатов':'Отправить обновление всем';controls.hidden=true;panel.hidden=false;
+ }
+ function reviewOrg(v){const c=v.kind==='cancel',a=v.old;let lines=[c?'Отмена встречи для всех участников':'Обновление существующей встречи',`Ящик организатора: ${v.owner}`];
+  const range=({start,end})=>`${localInstant(new Date(start))} — ${localInstant(new Date(end))}`;
+  lines.push(`Тема: ${c?a.subject:v.subject}`);
+  if(!c&&a.subject!==v.subject)lines.push(`Прежняя тема: ${a.subject}`);
+  lines.push(`Часовой пояс компьютера: ${zoneName()}`);
+  if(c)lines.push(range(a),`Причина: ${v.reason||'не указана'}`);
+  else{
+   if(a.start!==v.start||a.end!==v.end)lines.push(`Было: ${range(a)}`,`Будет: ${range(v)}`);
+   else lines.push(range(v));
+   if(a.location!==v.location)lines.push(`Место: ${a.location||'не указано'} → ${v.location||'не указано'}`);if(v.proposal){lines.push(`Предложил участник: ${v.proposal.from||'адрес не определён'}`+(v.proposal.responseType&&v.proposal.responseType!=='Unknown'?` (ответ: ${status[v.proposal.responseType]||'нет данных'})`:''),'Принятие изменит время для всех и разошлёт обновление всем участникам.');}}
+  if(c&&RosterUI.changed())lines.push('Черновые изменения состава не применены. Отмена адресована сохранённым участникам.');if(v.audience){const a=v.audience;lines.push(a.mode==='SendToChangedAndSaveCopy'?'Рассылка: только добавленным и исключённым адресатам.':'Рассылка: всем затронутым адресатам, включая остающихся.');for(const [title,arr] of [['Приглашение',a.added],['Отмена участия',a.removed],['Обновление',a.updates],['Без письма',a.silent]])lines.push(title+': '+(arr.join(', ')||'—'));for(const x of a.moved)lines.push('Смена роли: '+x.email+' · '+role[x.from]+' → '+role[x.to]);}else lines.push('Получатели: '+v.recipients.join(', '));if(v.resources.length)lines.push('Ресурсы: '+v.resources.join(', '));if(v.optionalConflicts?.length)lines.push('Необязательным участникам время может не подойти: '+v.optionalConflicts.join(', '));
+  if(c||v.kind==='change')lines.push(externalNote({recipients:v.recipients}).replace(/^\n/,''));
+  const text=$('reviewText'),send=$('send'),controls=$('controls'),panel=$('review');if(!text||!send||!controls||!panel)throw Error('Не удалось показать подтверждение.');text.textContent=lines.join('\n');send.textContent=c?'Отменить встречу и уведомить всех':v.audience?.mode==='SendToChangedAndSaveCopy'?'Обновить состав и уведомить изменённых адресатов':'Отправить обновление всем';controls.hidden=true;panel.hidden=false;
   // Общий статус остаётся видимым за пределами скрытой карточки организатора.
   if(c)say('Ничего не отправлено. Отмена будет отправлена только после отдельного подтверждения.\n'+text.textContent);
   // Без введённой причины показываем сводку целиком и в окне подтверждения.
@@ -580,6 +981,7 @@ var OrganizerUI=(()=>{
   const hint=$('occHint'),original=hint?.textContent;
   return async kind=>{
    if(writeWarning)return;
+   reviseOccurrence();
    if(hint&&hint.textContent!==original)hint.textContent=original;
    if(!hint||(kind!=='occurrence'&&kind!=='occCancel')||$('occAudience')?.value!=='SendToNone')return preview(kind);
    try{return await preview(kind);}catch(e){
@@ -594,6 +996,8 @@ var OrganizerUI=(()=>{
   };
  }
  function bind(){const select=$('orgEvent'),warning=$('orgWarning'),detail=$('orgDetail');
+  const occurrenceChanged=()=>{reviseOccurrence();leaveOccurrencePreview();};
+  for(const id of occFields)for(const event of ['input','change'])$(id)?.addEventListener?.(event,occurrenceChanged);
   // Причина должна быть видна и до открытия карточки встречи.
   if(warning?.parentElement&&warning.parentElement===detail)detail.before?.(warning);
   // Результат подтверждения должен быть виден и без карточки серии.
@@ -607,46 +1011,57 @@ var OrganizerUI=(()=>{
   };
   if(typeof previewListedOccurrence==='function')previewListedOccurrence=withOccRefusalText(previewListedOccurrence);
   const click=(id,fn)=>{const el=$(id);if(el)el.onclick=()=>run(fn);};
- click('orgMasterPreviewBtn',prepareMaster);
- click('orgMasterClearLocationBtn',()=>prepareMaster(true));
+ for(const [id,clearLocation] of [['orgMasterPreviewBtn',false],['orgMasterClearLocationBtn',true]]){
+  const opener=$(id);if(opener)opener.onclick=()=>reviewMaster(opener,clearLocation);
+ }
  click('orgMasterConfirmBtn',confirmMaster);
  syncMasterAvailability();
- for(const id of [...Object.values(masterFields),'orgMasterAudience'])$(id)?.addEventListener?.('input',()=>{
-  if(masterPreview?.confirming)return;
-  clearMasterPreview();syncMasterAvailability();
- });
+ const masterInput=()=>{if(masterEdit&&!masterPreview?.confirming)masterDraftChanged();};
+ for(const id of [...Object.values(masterFields),'orgMasterAudience'])$(id)?.addEventListener?.('input',masterInput);
+ $('orgMasterAudience')?.addEventListener?.('change',masterInput);
+ for(const id of ['orgEvent','owner'])$(id)?.addEventListener?.('input',()=>{leaveOccurrencePreview();leaveMasterPreview();});
  $('owner')?.addEventListener?.('change',()=>{
-  if(masterEdit&&!masterEdit.isCurrent())resetMasterEdit();
+  if(masterEdit&&masterEdit.key!==$('owner')?.value){
+   if(typeof bound==='string'&&bound===masterEdit.key+'|manage')return leaveMasterPreview();
+   else resetMasterEdit();
+  }
   if(masterRoster&&!masterRoster.isCurrent())resetMasterRoster();
  });
-  click('orgLoad',open);click('orgRefresh',async()=>{reset();const k=$('owner')?.value;if(!k)throw Error('Выберите ящик.');await api.refresh(k).catch(e=>{if(e?.code!=='NoPublication')throw e;});await list();});click('orgChange',()=>prepare('change'));
-  const cancel=$('orgCancel');if(cancel)cancel.onclick=()=>{
-   if(cancelReviewOpen())return;
-   return run(async()=>{
-    const owner=$('owner')?.value,gen=openGeneration;
-    await prepare('cancel');
-    // Фокусируем область после публикации сводки, не ставя фокус на кнопку отправки.
-    if(gen===openGeneration&&owner===$('owner')?.value&&cancelReviewOpen())
-     focusVisible($('review'),panel=>panel.setAttribute?.('tabindex','-1'));
-   });
+  click('orgLoad',open);click('orgRefresh',async()=>{reset();const k=$('owner')?.value;if(!k)throw Error('Выберите ящик.');await api.refresh(k).catch(e=>{if(e?.code!=='NoPublication')throw e;});await list();});
+  const preview=(button,kind)=>async()=>{
+   if(singleReviewOpen())return;
+   const keepsFocus=()=>!document.activeElement||document.activeElement===document.body||document.activeElement===button;
+   let ready;
+   await run(async()=>{ready=await prepare(kind,keepsFocus);});
+   if(ready?.()&&!busy&&$('cancel')?.disabled===false&&$('send')?.disabled===false){
+    focusVisible($('reviewHeading'));
+   }
   };
+  for(const [id,kind] of [['orgChange','change'],['orgCancel','cancel']]){
+   const button=$(id);if(button)button.onclick=preview(button,kind);
+  }
   const back=$('cancel'),backHandler=back?.onclick;
   if(typeof backHandler==='function')back.onclick=function(...args){
-   const restore=cancelReviewOpen();
+   const restore=singleReviewOpen()&&$(pending.kind==='change'?'orgChange':'orgCancel');
    const result=backHandler.apply(this,args);
-   if(restore)focusVisible($('orgCancel'));
+   if(restore)focusVisible(restore);
    return result;
   };
   // work() очищает статус до вызова обработчика; сначала отзываем подтверждение.
   const beforeNavigation=(id,event)=>{
    const el=$(id),handler=el?.[event];if(typeof handler!=='function')return;
    el[event]=function(...args){
-    if((typeof busy==='undefined'||!busy)&&(id!=='owner'||el.value))closeCancelReview();
+    // Даже после отката селектора не публикуем ответ, полученный в момент смены ящика.
+    if(id==='owner'&&active&&!masterEdit&&typeof busy!=='undefined'&&busy&&typeof bound==='string'&&el.value!==bound.split('|')[0])openGeneration++;
+    if(id==='orgEvent'||id==='orgLoad'||id==='orgRefresh')return navigateEditor(id,()=>handler.apply(this,args));
+    if(id!=='tabOrg'){leaveOccurrencePreview();leaveMasterPreview();}
+    if((typeof busy==='undefined'||!busy)&&(id!=='owner'||el.value))closeSingleReview();
     return handler.apply(this,args);
    };
   };
   for(const id of ['tabNew','tabPersonal','tabOrg','tabReply','orgLoad','orgRefresh'])beforeNavigation(id,'onclick');
   beforeNavigation('owner','onchange');
+  beforeNavigation('orgEvent','onchange');
   for(const id of ['orgStart','orgEnd'])$(id)?.addEventListener('input',()=>PlannerUI.invalidate());}
- return {bind,reset,list,open,review:reviewOrg,isAction,finish};
+ return {bind,reset,list,open,review:reviewOrg,isAction,finish,unsavedEdit};
 })();

@@ -49,9 +49,22 @@ var MeetingController = class {
     if(d.itemType!=='Single'||(linked&&linked.itemType!=='Single'))this.fail('SeriesUnsupported');if(d.processed&&!linked)this.fail('Stale');const reference=d.processed?linked:d;const mine=linked?.mine||d.mine;const actions=reference.actions.filter(a=>W.response[a]!==mine);
     const stamp=this.h.hash(JSON.stringify([b.key,d.folder,d.id,d.ck,d.uid,d.org,d.guests,d.start,d.end,d.actions,linked?.id||'',linked?.ck||'',reference.id,reference.actions,mine]));return {d,linked,reference,actions,stamp,calFolder,mine};}
   async inspectInvitation(key,source){const ctx=await this.io(key),v=await this.invitation(ctx,source);return this.view(v,ctx.b.email);}
-  view(v,owner){const d=v.d;return {owner,subject:d.subject,start:d.start,end:d.end,location:d.location,organizer:d.org,actions:v.actions,status:v.mine,attachments:d.attachments||null,proposable:d.proposable===true,...((v.linked??v.reference??d).allDay===true?{allDay:true}:{})};}
+  view(v,owner){const d=v.d,source=v.linked??v.reference??d,dates=source.allDayDates;
+    return {owner,subject:d.subject,start:d.start,end:d.end,location:d.location,organizer:d.org,actions:v.actions,status:v.mine,attachments:d.attachments||null,proposable:d.proposable===true,
+      ...(source.allDay===true?{allDay:true,allDayDates:dates?{start:dates.start,end:dates.end}:null}:{})};}
   async mailSource(account,header){const b=this.h.forAccount(account);if(!b)this.fail('NotManaged');const src={kind:'request',internetId:this.W.messageId(header)};const info=await this.inspectInvitation(b.key,src);return {key:b.key,source:src,info};}
-  list(key){const b=this.h.binding(key);if(!b)return [];return b.rows.filter(r=>!r.cancelled&&r.organizer&&r.organizer.address!==b.email&&r.guests?.some(g=>g.address===b.email)).map(r=>({id:r.id,title:r.title,start:r.a,organizer:r.organizer.address})).sort((a,b)=>a.start.localeCompare(b.start));}
+  list(key,withCoverage){
+    const b=this.h.binding(key);
+    if(withCoverage===true){
+      // Читаем только локальную копию: сеть и задержка сервера не меняют её возраст.
+      if(!b||b.dead||b.ready!==true||b.c.getProperty('disabled'))this.fail('Unavailable');
+      if(b.clearing)this.fail('PreviewExpired');
+      if(typeof key!=='string'||!key||b.key!==key||!b.email||Ews.mail(b.email)!==b.email||
+        !this.h.ownerStillMatches(b))this.fail('IdentityChanged');
+    }else if(!b)return [];
+    const incoming=b.rows.filter(r=>!r.cancelled&&r.organizer&&r.organizer.address!==b.email&&r.guests?.some(g=>g.address===b.email));
+    const rows=this.orderedRows(incoming).map(r=>({id:r.id,title:r.title,start:r.a,organizer:r.organizer.address}));
+    return withCoverage===true?{key,rows,copy:this.snapshotCopy(b,Date.now())}:rows;}
   remember(p,view){if(typeof p.key!=='string'||!p.key)this.fail('InvalidItem');
     // Base meeting previews, orgPreview/orgProposalPreview, and both occurrence previews pass bindingGen.
     // Check any own bindingGen property, even when undefined, regardless of preview kind.
@@ -108,6 +121,128 @@ var MeetingController = class {
       if(v.mine===W.response[action]){if(pend)try{await this.clearReply(ctx.b,alias,pend);}catch{/* applied answer stands even if the local record cannot be cleared now */}this.fail('AlreadyReplied');}
       if(pend)this.fail('Uncertain');this.fail('NoReply');}
     const clean=source.kind==='request'?{kind:'request',internetId:W.messageId(source.internetId)}:{kind:'calendar',id:v.d.id};return this.remember({kind:'reply',key,binding:ctx.b,bindingGen:ctx.bindingGen,source:clean,action,alias,stamp:v.stamp,...(proposal?{proposal}:{}),...(note?{note}:{})},{kind:'reply',action,...this.view(v,ctx.b.email),...(proposal?{proposal}:{}),...(note?{note}:{}),recipients:[v.d.org]});}
+  personalMailbox(key,expected){const b=this.mailbox(key,expected);
+    if(b.key!==key||!b.email||Ews.mail(b.email)!==b.email)this.fail('IdentityChanged');
+    if(b.clearing)this.fail('PreviewExpired');
+    return b;}
+  personalCandidates(b,target){
+    const ref=v=>typeof v==='string'&&v.length>0&&v.length<=4096&&!/[\s\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(v);
+    const civil=v=>typeof v==='string'&&/^(?!0000)\d{4}-\d\d-\d\d$/.test(v)&&
+      Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+    const timed=v=>typeof v==='string'&&civil(v.slice(0,10))&&
+      /^T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(v.slice(10));
+    // Учитываем совпадения Id до фильтрации: вторая строка может не пройти отбор.
+    const rows=new Map();
+    for(const r of b.rows){
+      if(!r||(target!==undefined&&r.id!==target)||!ref(r.id))continue;
+      rows.set(r.id,rows.has(r.id)?null:r);
+    }
+    return [...rows.values()].filter(r=>r&&ref(r.ck)&&r.itemType==='Single'&&r.cancelled===false&&
+      Array.isArray(r.guests)&&!r.guests.length&&(r.organizer==null||r.organizer.address===b.email)&&
+      typeof r.title==='string'&&(r.dateOnly===true
+        ?typeof r.startTz==='string'&&r.startTz.trim()&&civil(r.a)&&civil(r.b)&&r.a<r.b
+        :r.dateOnly===false&&timed(r.a)&&timed(r.b)&&Date.parse(r.a)<Date.parse(r.b)));}
+  orderedRows(rows){
+    return rows.map(r=>{
+        const a=r.a,invalid={r,day:Number.MAX_SAFE_INTEGER,rank:0,time:0};
+        if(typeof a!=='string')return invalid;
+        const date=a.slice(0,10);
+        if(!/^(?!0000)\d{4}-\d\d-\d\d$/.test(date))return invalid;
+        const civil=new Date(date);
+        if(!Number.isFinite(civil.getTime())||civil.toISOString().slice(0,10)!==date)return invalid;
+        // День показа в виде ГГГГММДД: у записи на весь день дата уже местная.
+        if(r.dateOnly===true)return a===date?{r,day:Number(date.replace(/-/g,'')),rank:0,time:0}:invalid;
+        if(a[10]!=='T')return invalid;
+        const start=new Date(a),time=start.getTime();
+        if(!Number.isFinite(time))return invalid;
+        const day=start.getFullYear()*10000+(start.getMonth()+1)*100+start.getDate();
+        return {r,day,rank:1,time};
+      })
+      .sort((a,b)=>a.day-b.day||a.rank-b.rank||a.time-b.time)
+      .map(({r})=>r);}
+  personalList(key,withCoverage){
+    const b=this.personalMailbox(key),rows=this.orderedRows(this.personalCandidates(b))
+      .map(r=>({id:r.id,title:r.title,start:r.a,end:r.b,...(r.dateOnly?{allDay:true}:{})}));
+    return withCoverage===true?{key,rows,copy:this.snapshotCopy(b,Date.now())}:rows;}
+  snapshotCopy(b,now){
+    const {coverage,status}=b;
+    const ms=v=>Number.isInteger(v)&&Number.isFinite(new Date(v).getTime());
+    const interval=c=>ms(c?.from)&&ms(c.to)&&c.from<c.to;
+    const {from,to}=interval(coverage)?coverage:{from:null,to:null};
+    const last=ms(b.last)&&b.last>0&&b.last<=now?b.last:null;
+    const stale=last!==null&&now-last>30*86400000;
+    // Восстановленное покрытие само по себе не доказывает отсутствие пропусков.
+    let state='unknown';
+    if(b.partialReason||(typeof status==='string'&&status.startsWith('Копия неполная'))||coverage?.complete===false)state='partial';
+    else if(from!==null&&last!==null&&coverage.complete===true&&status==='Синхронизировано'&&
+      !b.needsFullSync&&!b.skipped&&!coverage.skipped&&!b.skippedCount&&!coverage.skippedCount&&
+      Array.isArray(coverage.covered)&&coverage.covered.length<=4096&&coverage.covered.findIndex(c=>!interval(c))===-1&&
+      Ews.coveredRange(coverage,from,to))state='complete';
+    return {from,to,last,state,stale};
+  }
+  async personalInspect(key,id){
+    const b=this.personalMailbox(key),{email:owner,gen}=b,W=this.W;
+    const [row]=this.personalCandidates(b,id);
+    if(!row||row.id!==id)this.fail('RequestMissing');
+    const {ck,dateOnly,a:from,b:to,startTz}=row;
+    const check=()=>{
+      this.personalMailbox(key,b);
+      if(b.email!==owner)this.fail('IdentityChanged');
+      if(b.gen!==gen)this.fail('PreviewExpired');
+      if(this.personalCandidates(b,id)[0]!==row||row.ck!==ck||row.dateOnly!==dateOnly||
+        row.a!==from||row.b!==to||row.startTz!==startTz)this.fail('Stale');
+    };
+    const ctx=await this.io(key,b,true,check);
+    const read=async(op,body)=>{const xml=await ctx.read(op,body,check);check();return xml;};
+    check();
+    const folder=await this.owned({...ctx,read});
+    check();
+    const xml=await read('GetItem',W.personalReadRequest(id,true,true));
+    check();
+    const d=W.personalRead(ctx.parser,xml,true,true,true);
+    if(d.id!==id)this.fail('InvalidResponse');
+    if(d.folder!==folder)this.fail('WrongFolder');
+    if(d.ck!==ck)this.fail('Stale');
+    if(d.organizer!==''&&d.organizer!==owner)this.fail('WrongPrincipal');
+    const {subject,start,end,location,busy,sensitivity}=d;
+    if((d.allDay===true)!==dateOnly)this.fail('Stale');
+    const same=(actual,cached)=>dateOnly?actual===cached:Date.parse(actual)===Date.parse(cached);
+    if(!same(start,from)||!same(end,to))this.fail('Stale');
+    const view={owner,subject,start,end,location,busy,sensitivity,...(dateOnly?{allDay:true}:{})};
+    if(!dateOnly){
+      const zones=typeof EwsZones!=='undefined'?EwsZones:null;
+      for(const [key,id] of [['startZone',d.startTz],['endZone',d.endTz]]){
+        if(typeof id!=='string'||id.length>128||id.endsWith(' ')||!/^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(id))continue;
+        const timeZone=zones&&Object.hasOwn(zones,id)?zones[id]:id;
+        view[key]={id};
+        if(typeof timeZone!=='string')continue;
+        try{new Intl.DateTimeFormat(undefined,{timeZone});}catch{continue;}
+        view[key].timeZone=timeZone;
+      }
+    }
+    const {categories,reminderSet,reminderMinutes,description}=d;
+    if(typeof description==='string'&&description.length<=16000)view.description=description;
+    const info=d.attachmentInfo;
+    if(info&&typeof info==='object'&&!Array.isArray(info)&&typeof info.partial==='boolean'&&
+       Array.isArray(info.files)&&info.files.length<=20){
+      const files=[];
+      for(const file of info.files){
+        if(!file||typeof file!=='object'||Array.isArray(file))break;
+        const {name,size}=file;
+        if(typeof name!=='string'||!name||name.length>255||name!==name.trim()||
+           /[\x00-\x1f\x7f\p{Bidi_Control}\p{Surrogate}]/u.test(name)||
+           !Number.isInteger(size)||size<0||size>52428800)break;
+        files.push({name,size});
+      }
+      if(files.length===info.files.length)view.attachmentInfo={partial:info.partial,files};
+    }
+    if(Array.isArray(categories)){
+      const copy=[...categories];
+      if(copy.every(c=>typeof c==='string'))view.categories=copy;
+    }
+    if(typeof reminderSet==='boolean')view.reminderSet=reminderSet;
+    if(reminderSet===true&&Number.isSafeInteger(reminderMinutes)&&reminderMinutes>=0)view.reminderMinutes=reminderMinutes;
+    return view;}
   personalView(v,owner){const {subject,start,end,allDay,busy,sensitivity,location,body,reminder,categories}=v;
     const view={kind:'personal',owner,subject,start,end,allDay,busy,sensitivity,location,body,reminder,categories,attachments:this.attachmentSummary(v.attachments)};
     const summary=this.recurrenceSummary(v.recurrence);if(summary)view.recurrenceSummary=summary;
@@ -249,7 +384,10 @@ var MeetingController = class {
     try{await finish({at:Date.now(),state:'sent',verified:false});}catch{this.fail('Uncertain');}
     let verified=false,issue;
     try{const d=W.personalCheck(ctx.parser,await ctx.read('GetItem',W.personalCheckRequest(result.id)));
-      if(d.id===result.id&&d.folder===folder){issue=await this.verifyPersonalAttachments(ctx,d,p.draft);verified=!issue&&this.matchesPersonal(d,p.draft);}
+      if(d.id===result.id&&d.folder===folder){
+        issue=await this.verifyPersonalAttachments(ctx,d,p.draft);
+        if(!issue)({verified,issue}=this.comparePersonal(d,p.draft));
+      }
       if(verified)await this.store(b,sig,{at:Date.now(),state:'sent',verified:true},check);
     }catch{if(!verified&&p.draft.attachments?.length)issue='AttachmentsNotReported';}
     this.h.refresh(b.key);return {accepted:true,verified,duplicate:false,...(issue?{verificationReason:issue}:{})};}
@@ -294,22 +432,41 @@ var MeetingController = class {
       }
     }catch{return mismatch;}
   }
-  matchesPersonal(d,v){const repeat=v.recurrence;
-    if(d.isMeeting!==false||d.cancelled===true||d.hasAttendees||(d.guests||[]).length||(d.resources||[]).length||d.subject!==v.subject||Date.parse(d.start)!==Date.parse(v.start)||Date.parse(d.end)!==Date.parse(v.end)||d.itemType!==(repeat?'RecurringMaster':'Single'))return false;
+  matchesPersonal(d,v){return this.comparePersonal(d,v).verified;}
+  comparePersonal(d,v){
+    const mismatch={verified:false};
+    if(!d||!v||![d.start,d.end,v.start,v.end].every(x=>typeof x==='string'))return mismatch;
+    const repeat=v.recurrence;
+    const sameStrings=(a,b)=>{
+      if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+      const left=[...a],right=[...b];
+      if(!left.every(x=>typeof x==='string')||!right.every(x=>typeof x==='string'))return false;
+      right.sort();return left.sort().every((x,i)=>x===right[i]);
+    };
+    if(d.isMeeting!==false||d.cancelled===true||d.hasAttendees||(d.guests||[]).length||(d.resources||[]).length||d.subject!==v.subject||Date.parse(d.start)!==Date.parse(v.start)||Date.parse(d.end)!==Date.parse(v.end)||d.itemType!==(repeat?'RecurringMaster':'Single'))return mismatch;
+    /* Для одиночной записи прежняя сверка допускает отсутствие необязательных признаков. */
+    if(d.allDay!==undefined&&d.allDay!==v.allDay)return mismatch;
+    if(d.busy!==undefined&&d.busy!==v.busy)return mismatch;
+    if(d.sensitivity!==undefined&&d.sensitivity!==v.sensitivity)return mismatch;
     if(repeat){
       // Для серии пропуск проверяемого поля не равен совпадению. ACK при этом остаётся в журнале.
-      if(d.cancelled!==false||d.location!==v.location||['allDay','busy','sensitivity','reminderSet','categories'].some(k=>d[k]===undefined))return false;
+      if(d.cancelled!==false||d.location!==v.location||['allDay','busy','sensitivity','reminderSet','categories'].some(k=>d[k]===undefined))return mismatch;
       const rule=d.recurrence,r=rule?.range,w=repeat.range;
-      if(!r||rule.type!==repeat.type||rule.interval!==repeat.interval||r.kind!==w.kind||r.start!==w.start||r.count!==w.count||r.end!==w.end)return false;
-      if(repeat.type==='Weekly'&&(!Array.isArray(rule.days)||rule.firstDay!==repeat.firstDay||JSON.stringify([...rule.days].sort())!==JSON.stringify([...repeat.days].sort())))return false;
-      if(repeat.type==='AbsoluteMonthly'&&rule.dayOfMonth!==repeat.dayOfMonth)return false;
-    }else if(d.recurrence)return false;
-    /* Для одиночной записи прежняя сверка допускает отсутствие необязательных признаков. */
-    if(d.allDay!==undefined&&d.allDay!==v.allDay)return false;
-    if(d.busy!==undefined&&d.busy!==v.busy)return false;
-    if(d.sensitivity!==undefined&&d.sensitivity!==v.sensitivity)return false;
-    if(d.reminderSet!==undefined&&(d.reminderSet!==v.reminder.set||(v.reminder.set&&d.reminderMinutes!==v.reminder.minutes)))return false;
-    if(d.categories!==undefined&&JSON.stringify([...d.categories].sort())!==JSON.stringify([...v.categories].sort()))return false;
-    return true;}
+      if(!r||!w||rule.type!==repeat.type||rule.interval!==repeat.interval||r.kind!==w.kind||r.start!==w.start||r.count!==w.count||r.end!==w.end)return mismatch;
+      if(repeat.type==='Weekly'&&(rule.firstDay!==repeat.firstDay||!sameStrings(rule.days,repeat.days)))return mismatch;
+      if(repeat.type==='AbsoluteMonthly'&&rule.dayOfMonth!==repeat.dayOfMonth)return mismatch;
+    }else{
+      const {location:expected=''}=v,{location:actual=''}=d;
+      if(d.recurrence||typeof expected!=='string')return mismatch;
+      if(actual!==expected)return {verified:false,issue:'PersonalLocationMismatch'};
+    }
+    const {reminder={set:false},categories=[]}=v;
+    if(typeof reminder?.set!=='boolean')return mismatch;
+    if(!sameStrings(d.categories===undefined?[]:d.categories,categories))return repeat?mismatch:{verified:false,issue:'PersonalCategoriesMismatch'};
+    const reminderMismatch=reminder.set?
+      d.reminderSet!==true||!Number.isSafeInteger(reminder.minutes)||reminder.minutes<0||d.reminderMinutes!==reminder.minutes:
+      d.reminderSet!==undefined&&d.reminderSet!==false;
+    if(reminderMismatch)return repeat?mismatch:{verified:false,issue:'PersonalReminderMismatch'};
+    return {verified:true};}
   matchesNew(d,v,owner){return (!v.allDay||d.allDay===true)&&d.isMeeting&&d.org===owner&&d.subject===v.subject&&Date.parse(d.start)===Date.parse(v.start)&&Date.parse(d.end)===Date.parse(v.end)&&JSON.stringify(d.guests)===JSON.stringify([...v.required,...v.optional,...(v.resources||[])].sort())&&JSON.stringify(d.resources||[])===JSON.stringify(v.resources||[]);}
 };

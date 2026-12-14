@@ -8,6 +8,8 @@ const vm=require('node:vm');
 const html=readFileSync('xpi/meetings.html','utf8');
 const filename='xpi/meetings.js';
 const script=new vm.Script(readFileSync(filename,'utf8'),{filename});
+const organizerFile='xpi/organizer-ui.js';
+const organizer=new vm.Script(readFileSync(organizerFile,'utf8'),{filename:organizerFile});
 const owner='calendar@example.invalid', account='account-a', header={id:42};
 const date='2030-07-01', start=`${date}T09:00:00Z`, id='occurrence-a', audience='SendToNone';
 const seriesText='Ответы на серии и отдельные экземпляры пока не поддерживаются.';
@@ -19,8 +21,9 @@ class Element {
  constructor(tag,attrs=''){
   this.tag=tag;this.attrs=attrs;this.hidden=/(?:^|\s)hidden(?:\s|$)/.test(attrs);
   this.value=this.getAttribute('value')??'';this.textContent='';this.checked=false;
-  this.disabled=false;this.dataset={};this.children=[];this.selectedOptions=[];
+  this.disabled=false;this.dataset={};this.children=[];
  }
+ get selectedOptions(){return this.children.filter(node=>node.value===this.value).slice(0,1);}
  getAttribute(name){return new RegExp(`\\b${name}="([^"]*)"`).exec(this.attrs)?.[1]??null;}
  append(...nodes){this.children.push(...nodes);}
  replaceChildren(...nodes){this.children=nodes;}
@@ -39,7 +42,8 @@ async function open({mailError,occurrenceError,seriesClassifier}={}){
   meetMail:()=>{throw mailError;},
   meetProposalMail:()=>null,
   refresh:()=>{},
-  orgList:()=>({items:[{id,start}]}),
+  orgList:()=>({items:[{id,start,title:'Серия',type:'Occurrence'}],pending:[]}),
+  occPending:()=>[],
   occCancelPreview:()=>{throw occurrenceError;}
  };
  const api=new Proxy(methods,{get(target,name){return async(...args)=>{
@@ -51,7 +55,8 @@ async function open({mailError,occurrenceError,seriesClassifier}={}){
   tag==='button'?[...nodes.values()].filter(node=>node.tag===tag):[]};
  const ctx=vm.createContext({document,location:{hash:mailError?'#mail-test':''},browser:{ewsReader:api,
   runtime:{async sendMessage(message){calls.push(['sendMessage',structuredClone(message)]);return {account,header};}}},
-  RosterUI:{bind(){}},PlannerUI:{bind(){},clearResults(){}},OrganizerUI:{bind(){},reset(){},async list(){}}});
+  RosterUI:{bind(){},clear(){}},PlannerUI:{bind(){},clearResults(){},setEdit(){}}});
+ organizer.runInContext(ctx);
  script.runInContext(ctx);
  // Пока init() ждёт inspect(), подменяем только классификатор в отдельной VM.
  if(seriesClassifier)ctx.isSeriesUnsupportedError=seriesClassifier;
@@ -99,24 +104,34 @@ for(const [name,error] of [
  });
 }
 
-for(const [name,error] of [
- ['только код',{code:'OccurrenceUncertain'}],
- ['код с изменённым текстом',coded('OccurrenceUncertain','Новый текст ошибки экземпляра.')],
- ['прежний текст без кода',new Error(ewsPrefix+'OccurrenceUncertain')]
+const occurrenceText=ewsPrefix+'OccurrenceUncertain';
+const journalCalls=[['orgList',owner],['occPending',owner]];
+for(const [name,error,uncertain] of [
+ ['только код',{code:'OccurrenceUncertain'},true],
+ ['код с изменённым текстом',coded('OccurrenceUncertain','Новый текст ошибки экземпляра.'),true],
+ ['прежний текст без кода',new Error(occurrenceText),true],
+ ['чужой код с прежним текстом',coded('OtherError',occurrenceText),false],
+ ['неточный текст без кода',new Error(occurrenceText+'.'),false]
 ]){
  test(`OccurrenceUncertain: ${name}`,async()=>{
   const {$,calls}=await open({occurrenceError:error});
   await $('tabOrg').onclick();
   $('orgEvent').value=id;
-  $('orgEvent').selectedOptions=[{dataset:{start}}];
+  const [option]=$('orgEvent').selectedOptions;
+  assert.equal(option?.dataset.start,start);
+  assert.deepEqual(calls,[['inspect'],...journalCalls]);
   $('occDate').value=date;
   $('occAudience').value=audience;
   await $('occCancelPreview').onclick();
   await $('send').onclick();
-  assert.match($('occMessage').textContent,/Exchange мог применить операцию для выбранного экземпляра\. Ничего не повторяется автоматически\./);
+  if(uncertain)assert.match($('occMessage').textContent,/Exchange мог применить операцию для выбранного экземпляра\. Ничего не повторяется автоматически\./);
+  else assert.equal($('occMessage').textContent,'Предпросмотр экземпляра не получен. Проверьте выбранную встречу и исходную дату экземпляра. '+error.message);
   assert.equal($('review').hidden,true);
-  assert.deepEqual(calls,[['inspect'],['refresh',owner],['orgList',owner],
-   ['occCancelPreview',owner,id,{scope:'occurrence',date,audience}]]);
+  assert.strictEqual($('orgEvent').selectedOptions[0],option);
+  assert.equal($('orgPending').children.length,0);
+  assert.equal($('orgPending').textContent,'');
+  assert.deepEqual(calls,[['inspect'],...journalCalls,['refresh',owner],['orgList',owner],
+   ['occCancelPreview',owner,id,{scope:'occurrence',date,audience}],...(uncertain?journalCalls:[])]);
  });
 }
 

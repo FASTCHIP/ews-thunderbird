@@ -57,7 +57,7 @@ async function harness(){
  check(['inspect']);
  const select=async key=>{$('owner').value=key;await $('owner').onchange();};
  await select('a');check(['inspect']);
- await $('tabReply').onclick();check(['meetList','a']);
+ await $('tabReply').onclick();check(['meetList','a',true]);
  const choose=id=>{$('event').value=id;$('event').onchange();check();};
  const open=async(key,id)=>{await $('loadEvent').onclick();check(['meetInspect',key,calendar(id)]);};
  return {$,check,select,choose,open,async load(key,id){choose(id);await open(key,id);},
@@ -126,13 +126,13 @@ test('Причина исчезает при смене приглашения, 
  h.choose('timed');assert.equal($('proposeAllDayNote').hidden,true);
  await h.open('a','timed');assert.equal($('proposeAllDayNote').hidden,true);
  await h.load('a','day');expectAllDay($);
- await h.select('b');h.check(['inspect'],['meetList','b']);
+ await h.select('b');h.check(['inspect'],['meetList','b',true]);
  assert.equal($('proposeAllDayNote').hidden,true);
  await h.load('b','timed');assert.equal($('proposeAllDayNote').hidden,true);
- await h.select('a');h.check(['inspect'],['meetList','a']);
+ await h.select('a');h.check(['inspect'],['meetList','a',true]);
  await h.load('a','day');expectAllDay($);
  await $('tabPersonal').onclick();h.check();
  assert.equal($('proposeAllDayNote').hidden,true);
- await $('tabReply').onclick();h.check(['meetList','a']);
+ await $('tabReply').onclick();h.check(['meetList','a',true]);
  assert.equal($('proposeAllDayNote').hidden,true);
 });

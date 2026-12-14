@@ -31,18 +31,19 @@ function page(){
  return {$:id=>nodes.get(id)??null,document:{createElement:()=>element()}};
 }
 
-async function harness({warning='',card={},preview=()=>previewResult,confirm=()=>({verified:true})}={}){
+async function harness({warning='',card={},preview=()=>previewResult,confirm=()=>({verified:true}),pending=[]}={}){
  const {$,document}=page(),calls=[];
  const series={kind:'seriesReadOnly',id,stamp,subject,location,canChange:true,
   recurrence:{type:'Daily',interval:1,range:{kind:'none',start:'2030-07-01'}},
   exceptions:{modified:0,deleted:0},roster:{addresses:[],resources:[]},...card};
- const methods={orgList:()=>({items:[{id:rowId,type:'Occurrence',start:'2030-07-01T09:00:00Z',title:subject}],pending:[]}),
+ const methods={orgList:()=>({items:[{id:rowId,type:'Occurrence',start:'2030-07-01T09:00:00Z',title:subject}],pending:[...pending]}),
+  orgRecover:()=>({verified:false}),
   occPending:()=>[],orgInspect:()=>series,orgMasterPreview:preview,orgMasterConfirm:confirm};
  const api=Object.fromEntries(Object.entries(methods).map(([name,fn])=>[name,async(...args)=>{
   calls.push([name,...structuredClone(args)]);
   return fn(...args);
  }]));
- const context=vm.createContext({$,document,api,work:fn=>fn(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
+ const context=vm.createContext({$,document,api,work:fn=>fn(),localInstant:d=>d.toLocaleString(),RosterUI:{clear(){}},PlannerUI:{setEdit(){}}});
  vm.runInContext(source,context,{filename:'xpi/organizer-ui.js'});
  const ui=context.OrganizerUI;
  $('owner').value=key;$('orgPanel').hidden=false;$('writeWarning').textContent=warning;
@@ -121,5 +122,54 @@ for(const [label,leave] of [
   for(const field of ['orgMasterSubject','orgMasterLocation','orgMasterAudience'])assert.equal($(field).value,'');
   await click();
   assert.deepEqual(calls,[]);
+ });
+}
+
+for(const failure of ['Результат операции пока не подтверждён.','Не удалось выполнить операцию EWS: OrganizerUncertain']){
+ for(const found of [true,false]){
+  test(`Очистка места: ${failure} — ${found?'проверка мастера из журнала':'пустой журнал'}`,async()=>{
+   const pending=[],title='Запись из журнала';
+   const {$,calls,click}=await harness({pending,preview:()=>{
+    if(found)pending.push({kind:'masterChange',id,title});
+    throw Error(failure);
+   }});
+   const option=$('orgEvent').selectedOptions[0];
+   assert.equal(option.value,rowId);
+   assert.equal($('orgPending').children.length,0);
+   await click(clearBtn);
+   assert.deepEqual(calls,[previewCall,['orgList',key],['occPending',key]]);
+   assert.equal($('orgEvent').value,rowId);
+   assert.strictEqual($('orgEvent').selectedOptions[0],option);
+   assert.equal($('orgDetail').hidden,false);
+   assert.equal($('orgMasterEdit').hidden,false);
+   assert.equal($('orgMasterSubject').value,'Новая тема');
+   assert.equal($('orgMasterLocation').value,'');
+   assert.equal($('orgMasterAudience').value,audience);
+   assert.equal($(confirmBtn).hidden,true);
+   const status=$('orgMasterMessage').textContent;
+   assert.match(status,/не\s*подтвержд|проверь|проверить|неизвест|неопредел/iu);
+   assert.doesNotMatch(status,/OrganizerUncertain|операцию EWS:|series-master|master-version|preview-token/iu);
+   const boxes=$('orgPending').children;
+   assert.equal(boxes.length,found?1:0);
+   if(!found)return;
+   assert.ok(boxes[0].textContent.includes(title));
+   assert.match(boxes[0].textContent,/сери/iu);
+   const [button]=boxes[0].children;
+   assert.equal(button.type,'button');
+   assert.equal(button.dataset.item,id);
+   assert.equal(button.disabled,false);
+   assert.equal(typeof button.onclick,'function');
+   assert.match(button.textContent,/провер/iu);
+  });
+ }
+}
+
+for(const code of ['MasterNotifyAllRequired','OrganizerRights','Stale']){
+ test(`Очистка места: отказ ${code} не запрашивает журнал`,async()=>{
+  const {$,calls,click}=await harness({preview:()=>{throw Error('Не удалось выполнить операцию EWS: '+code);}});
+  await click(clearBtn);
+  assert.deepEqual(calls,[previewCall]);
+  assert.equal($('orgPending').children.length,0);
+  assert.equal($(confirmBtn).hidden,true);
  });
 }

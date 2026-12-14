@@ -37,7 +37,20 @@
 <p id="outAttachHint" class="hint">До 20 файлов, до 50 МиБ на файл и до 100 МиБ всего. Файл с тем же именем заменяет предыдущий. При смене ящика или вкладки вложения не сохраняются.</p>
 <button type="button" aria-describedby="outAttachHint">Выбрать файлы</button><input id="outAttachPick" type="file" multiple hidden aria-label="Файлы для вложения" aria-describedby="outAttachHint">
 <p id="outAttachStatus" role="status" aria-live="polite" aria-atomic="true"></p><ul id="outAttachList" role="list" aria-label="Выбранные файлы"></ul></fieldset>
-<button type="submit" id="previewCreate">Проверить приглашение</button></form><form id="personalForm" hidden novalidate><h2>Личное событие</h2><p id="pNoInvites" role="note">Личное событие не рассылает приглашений: участников нет.</p><label for="pSubject">Тема<input id="pSubject" required maxlength="255"></label><div role="group" aria-label="Дата и время личного события"><div class="row"><label for="pStart"><span id="pStartLabel">Начало</span><input id="pStart" type="datetime-local" required></label><label for="pEnd"><span id="pEndLabel">Окончание</span><input id="pEnd" type="datetime-local" required></label></div><label class="inline" for="pAllDay"><input id="pAllDay" type="checkbox"> Весь день (даты без времени)</label><p id="pAllDayHint" hidden>Укажите даты без времени. Дата окончания не входит в событие.</p></div>
+<button type="submit" id="previewCreate">Проверить приглашение</button></form>
+<section id="pBrowse" hidden aria-labelledby="pBrowseTitle">
+<h2 id="pBrowseTitle">Просмотр существующего события</h2>
+<p class="hint" id="pBrowseHint">В кэше ищем одиночные записи без гостей: с указанным временем или на весь день. Для событий на весь день показываем даты по последний день включительно. Только при открытии Exchange проверит, что это ваше личное событие. Просмотр не меняет черновик.</p>
+<p class="hint" id="pSearchHint">Поиск только среди загруженных записей из кэша. Esc — очистить поиск.</p>
+<div class="row"><button id="pList" type="button" aria-describedby="pBrowseHint">Показать кандидатов</button>
+<label for="pSearch">Поиск по теме<input id="pSearch" type="search" autocomplete="off" aria-controls="pCandidate" aria-describedby="pSearchHint" disabled></label>
+<span id="pCount" role="status"></span>
+<span id="pCoverage" role="status"></span>
+<label for="pCandidate">Запись из кэша<select id="pCandidate" aria-describedby="pBrowseHint" disabled></select></label>
+<button id="pOpen" type="button" disabled>Проверить и открыть</button></div>
+<p id="pBrowseStatus" role="status"></p><p id="pDetail" hidden></p>
+</section>
+<form id="personalForm" hidden novalidate><h2>Новое личное событие</h2><p id="pNoInvites" role="note">Личное событие не рассылает приглашений: участников нет.</p><label for="pSubject">Тема<input id="pSubject" required maxlength="255"></label><div role="group" aria-label="Дата и время личного события"><div class="row"><label for="pStart"><span id="pStartLabel">Начало</span><input id="pStart" type="datetime-local" required></label><label for="pEnd"><span id="pEndLabel">Окончание</span><input id="pEnd" type="datetime-local" required></label></div><label class="inline" for="pAllDay"><input id="pAllDay" type="checkbox"> Весь день (даты без времени)</label><p id="pAllDayHint" hidden>Укажите даты без времени. Дата окончания не входит в событие.</p></div>
 <fieldset id="pRecurrenceBlock" aria-describedby="pRecMessage"><legend>Повтор личного события</legend>
 <label for="pRecPattern">Тип повтора<select id="pRecPattern" aria-controls="pRecOptions" aria-describedby="pRecMessage"><option value="" selected>Нет</option><option value="Daily">Ежедневно</option><option value="Weekly">Еженедельно</option><option value="AbsoluteMonthly">Ежемесячно по числу</option></select></label>
 <div id="pRecOptions" hidden>
@@ -69,9 +82,11 @@
 <label for="orgMasterSubject">Новая тема<input id="orgMasterSubject" maxlength="255" aria-describedby="orgMasterHint"></label>
 <label for="orgMasterLocation">Новое место<input id="orgMasterLocation" maxlength="255" aria-describedby="orgMasterHint"></label>
 <button id="orgMasterClearLocationBtn" type="button" aria-describedby="orgMasterHint orgWarning orgMasterMessage" disabled aria-disabled="true">Очистить место</button>
-<label for="orgMasterAudience">Кого уведомить при изменении<select id="orgMasterAudience" aria-describedby="orgMasterHint"><option value="" selected>Выберите явно</option><option value="SendToNone">Никого не уведомлять</option><option value="SendToAllAndSaveCopy">Всех участников с сохранением копии</option><option value="SendToChangedAndSaveCopy">Только изменённых адресатов с сохранением копии</option></select></label>
+<label for="orgMasterAudience">Кого уведомить при изменении<select id="orgMasterAudience" aria-describedby="orgMasterHint"><option value="" selected>Выберите явно</option><option value="SendToNone">Никого не уведомлять</option><option value="SendToAllAndSaveCopy">Всех участников с сохранением копии</option></select></label>
 <button id="orgMasterPreviewBtn" type="button" aria-describedby="orgMasterHint orgWarning orgMasterMessage">Проверить изменение всей серии</button>
+<h4 id="orgMasterReviewHeading" tabindex="-1" aria-describedby="orgMasterMessage" hidden>Проверьте изменение всей серии</h4>
 <p id="orgMasterMessage" role="status" aria-live="polite"></p>
+<button id="orgMasterBackBtn" type="button" hidden>Назад, не изменять серию</button>
 <button id="orgMasterConfirmBtn" type="button" aria-describedby="orgMasterMessage" hidden>Изменить серию в Exchange</button>
 <p id="orgMasterConfirmMessage" role="status" aria-live="polite" hidden></p>
 </section></section>
@@ -79,4 +94,6 @@
 <section id="replyAttachments" role="group" aria-labelledby="replyAttachmentsTitle"><h3 id="replyAttachmentsTitle">Вложения</h3><p id="replyAttachmentsHint">Сведения о вложениях появятся после открытия приглашения, если в нём есть вложения.</p><div id="replyAttachmentsStatus" role="status" aria-live="polite" aria-atomic="true"></div></section>
 <label id="replyCommentRow" for="replyComment">Комментарий к ответу (необязательно) <textarea id="replyComment" maxlength="1024" rows="2" aria-describedby="commentNote proposeAllDayNote"></textarea></label><p id="commentNote" role="note">При отправке ответа комментарий включается в письмо. Доставку текста Exchange не подтверждает.</p><div id="proposeBox" hidden><label for="proposeOn"><input type="checkbox" id="proposeOn" aria-describedby="proposeNote"> Предложить другое время</label><div class="row"><label for="proposeStart">Начало <input type="datetime-local" id="proposeStart" aria-describedby="proposeNote"></label><label for="proposeEnd">Окончание <input type="datetime-local" id="proposeEnd" aria-describedby="proposeNote"></label></div><label for="proposeComment">Комментарий организатору <textarea id="proposeComment" maxlength="1024" rows="2" aria-describedby="proposeNote"></textarea></label><p id="proposeNote" role="note">При отправке ответа новое время передаётся только как предложение; решение принимает организатор.</p></div>
 <p id="proposeAllDayNote" class="hint" role="note" hidden></p></section></div>
-<section id="review" hidden aria-label="Подтверждение отправки"><h2>Проверьте перед отправкой</h2><p id="reviewText"></p><div class="row"><button id="send" type="button">Отправить</button><button id="cancel" type="button">Назад, не отправлять</button></div></section><p id="writeWarning" role="note" hidden></p><p id="status" role="status" aria-live="polite"></p></main><script src="roster-ui.js"></script><script src="planner-ui.js"></script><script src="organizer-ui.js"></script><script src="meetings.js"></script></body></html>
+<section id="review" hidden aria-label="Подтверждение отправки"><h2 id="reviewHeading" tabindex="-1">Проверьте перед отправкой</h2><p id="reviewText"></p>
+<details id="reviewBody" hidden><summary>Описание целиком</summary><div id="reviewBodyText" tabindex="0" role="region" aria-label="Полное описание"></div></details>
+<div class="row"><button id="send" type="button">Отправить</button><button id="cancel" type="button">Назад, не отправлять</button></div></section><p id="writeWarning" role="note" hidden></p><p id="status" role="status" aria-live="polite"></p></main><script src="roster-ui.js"></script><script src="zones.js"></script><script src="planner-ui.js"></script><script src="organizer-ui.js"></script><script src="meetings.js"></script></body></html>

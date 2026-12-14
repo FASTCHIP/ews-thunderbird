@@ -25,7 +25,7 @@ const cases=[
     outcome:`Exchange принял отправку. Изменение в календаре проверено. Запрошенное уведомление: ${organizer}.`}
 ];
 
-async function harness(source=page,keys=[owner]){
+async function harness(source=page,keys=[owner],emailFor=key=>key){
   function element(tag,attrs=new Map()){
     return {tag,dataset:{},children:[],value:attrs.get('value')??'',textContent:'',
       hidden:attrs.has('hidden'),disabled:attrs.has('disabled'),checked:attrs.has('checked'),
@@ -72,7 +72,7 @@ async function harness(source=page,keys=[owner]){
   vm.runInContext(apiSource,ctx,{filename:apiFilename});
   const backend=new ctx.ewsReader();
   Object.assign(backend,{ensure:async()=>{},journalState:async()=>({}),cfg:{domains:[]},E:{m:soap},
-    bindings:new Map(keys.map(key=>[key,{key,email:key,url:endpoint(key),rows:[],c:{getProperty:()=>0}}])),
+    bindings:new Map(keys.map(key=>[key,{key,email:emailFor(key),url:endpoint(key),rows:[],c:{getProperty:()=>0}}])),
     syncFor:async key=>({gen:backend.bindings.get(key).gen,request:backend.refreshRequest})});
   // Подменяем контроллер и fetch, но не inspect, маршрутизацию, гейт или транспорт API.
   function occurrence(kind,key,id,input){
@@ -100,7 +100,7 @@ async function harness(source=page,keys=[owner]){
   ctx.browser={ewsReader:api};
   vm.runInContext(source,ctx,{filename});
   await new Promise(resolve=>setImmediate(resolve));
-  return {$,ctx,calls,journal,previews,network,
+  return {$,ctx,calls,journal,previews,network,bindings:backend.bindings,
     setMode(writeWarning){ctx.applyWriteMode({writeWarning});},
     setVersion(version){appinfo.version=version;},
     async inspectMode(version){
@@ -300,6 +300,72 @@ test('Смена ящика пересчитывает режим по inspect �
   await assertDiscarded(h,second.view);
   await assertDiscarded(h,first.view);
 });
+
+for(const removed of [true,false])for(const restricted of [true,false]){
+  const change=removed?'ящик исчез':'ключ выдан другому адресу';
+  const mode=restricted?'сохраняется запрет 163':'вступает в силу запрет 163';
+  test(`Смена ящика: ${change}, ${mode}, повтор после восстановления`,async()=>{
+    const h=await harness(page,[owner,other],key=>`${key}@example.invalid`), {$}=h;
+    h.setVersion(restricted?'163.0':'140.0');
+    $('owner').value=owner;await $('owner').onchange();
+    assert.deepEqual(h.calls,[['inspect'],['inspect']]);h.calls.length=0;
+    assert.equal($('writeWarning').hidden,!restricted);
+    assert.equal($('previewCreate').disabled,restricted);
+    const draft={subject:info.subject,required:guest,body:'Черновик первого ящика',
+      start:'2030-07-01T09:00',end:'2030-07-01T10:00'};
+    for(const [id,value] of Object.entries(draft))$(id).value=value;
+    const target=h.bindings.get(other);
+    if(removed)h.bindings.delete(other);
+    else h.bindings.set(other,{...target,email:'replacement@example.invalid'});
+    h.setVersion(restricted?'140.0':'163.0');
+
+    function checkForm(key,expected){
+      assert.equal($('owner').value,key);
+      assert.equal($('controls').hidden,false);
+      assert.equal($('newForm').hidden,false);
+      for(const [id,value] of Object.entries(expected))assert.equal($(id).value,value,id);
+      assert.equal($('review').hidden,true);
+      assert.equal(h.previews.size,0);
+      assert.deepEqual(h.network,[]);
+      assert.deepEqual(h.journal,[]);
+    }
+    async function chooseOther(){
+      assert.equal($('owner').disabled,false);
+      $('owner').value=other;await $('owner').onchange();
+      assert.equal($('switchNotice').hidden,false);
+      checkForm(owner,draft);
+      assert.deepEqual(h.calls,[]);
+    }
+    await chooseOther();
+    await $('switchStay').onclick();
+    assert.equal($('switchNotice').hidden,true);
+    checkForm(owner,draft);
+    assert.deepEqual(h.calls,[]);
+
+    await chooseOther();
+    await $('switchConfirm').onclick();
+    assert.deepEqual(h.calls,[['inspect']]);
+    checkForm(owner,draft);
+    assert.equal($('status').hidden,false);
+    assert.ok($('status').textContent.trim());
+    assert.equal($('writeWarning').hidden,false);
+    assert.ok($('writeWarning').textContent.trim());
+    for(const id of ['previewCreate','pPreview','send'])assert.equal($(id).disabled,true,id);
+    await $('newForm').onsubmit({preventDefault(){}});
+    await h.send();
+    assert.deepEqual(h.calls,[['inspect']]);h.calls.length=0;
+    checkForm(owner,draft);
+
+    h.bindings.set(other,{...target});h.setVersion('140.0');
+    await chooseOther();
+    await $('switchConfirm').onclick();
+    assert.deepEqual(h.calls,[['inspect']]);
+    checkForm(other,{subject:'',required:'',body:''});
+    assert.equal($('switchNotice').hidden,true);
+    assert.equal($('writeWarning').hidden,true);
+    for(const id of ['previewCreate','pPreview','send'])assert.equal($(id).disabled,false,id);
+  });
+}
 
 const extraCases=[
   ...info.actions.map(reply=>({...cases[2],reply})),
