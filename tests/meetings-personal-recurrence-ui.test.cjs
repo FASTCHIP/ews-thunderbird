@@ -136,7 +136,12 @@ test('Weekly передаёт точный объект, а снятие выб�
   assert.equal($('pRecSummary').textContent, 'Повтор: нет');
 });
 
-test('неверные числовые поля и дата окончания не доходят до API', async () => {
+test('неверные числовые поля и дата окончания не доходят до API', async t => {
+  // Фиксируем переход через полночь UTC независимо от часового пояса машины CI.
+  const oldTZ = process.env.TZ;
+  t.after(() => { if (oldTZ === undefined) delete process.env.TZ; else process.env.TZ = oldTZ; });
+  process.env.TZ = 'Europe/Moscow';
+  assert.equal(new Date('2030-01-15T00:30').toISOString(), '2030-01-14T21:30:00.000Z');
   const {$, set, calls, submit, openPersonal} = await harness();
   await openPersonal();
   set('pRecPattern', 'AbsoluteMonthly');

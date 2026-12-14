@@ -126,7 +126,12 @@ test('Weekly передаёт точный контракт; «нет» искл
   assert.match($('reviewText').textContent, /\nПовтор: нет$/);
 });
 
-test('нецелый интервал, число месяца, количество и даты проверяются до plannedCreate', async () => {
+test('нецелый интервал, число месяца, количество и даты проверяются до plannedCreate', async t => {
+  // Фиксируем переход через полночь UTC независимо от часового пояса машины CI.
+  const oldTZ = process.env.TZ;
+  t.after(() => { if (oldTZ === undefined) delete process.env.TZ; else process.env.TZ = oldTZ; });
+  process.env.TZ = 'Europe/Moscow';
+  assert.equal(new Date('2030-01-15T00:30').toISOString(), '2030-01-14T21:30:00.000Z');
   const {$, set, calls, submit} = await harness({planned: true});
   set('recPattern', 'AbsoluteMonthly');
   for (const interval of ['1.5','0','1000','']) {
