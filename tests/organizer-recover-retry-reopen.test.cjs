@@ -59,7 +59,7 @@ async function setup(reply,{recoveries=1,pageLock=false,kind='masterChange'}={})
   assert.ok(start>=0&&end>start);
   ctx.document.querySelectorAll=selector=>selector==='button'
    ?$('orgPending').children.flatMap(box=>box.children):[];
-  vm.runInContext(`let busy=false,fromMessage=false,pending=null,pendingAttachmentFocus=null,personalBrowser=null;
+  vm.runInContext(`let busy=false,fromMessage=false,pending=null,pendingAttachmentFocus=null,personalBrowser=null,personalRecovery=null;
    function syncPersonalRecurrenceDisabled(){} function syncMeetingRecurrenceDisabled(){} function syncMeetingDates(){} function tellOccurrence(){}
    ${page.slice(start,end)}`,ctx,{filename:'meetings.js'});
  }

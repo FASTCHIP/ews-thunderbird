@@ -74,6 +74,188 @@ function writeRestricted(){return Services.vc.compare(Services.appinfo.version,'
 function setEwsErrorCode(error,code){Object.defineProperty(error,'code',{value:code,configurable:true,enumerable:true});}
 function betaReadOnlyError(){const error=new ExtensionUtils.ExtensionError(BETA_READONLY);setEwsErrorCode(error,'BETA_READONLY');return error;}
 function previewRef(s,max,required=true){return typeof s==='string'&&s.length<=max&&(!required||!!s.trim())&&!/[\x00-\x1f\ud800-\udfff\ufffe\uffff]/u.test(s);}
+function locationEditId(v){return previewRef(v,4096)&&!/[\s\x7f-\x9f\p{Bidi_Control}]/u.test(v);}
+function validatePersonalDaysCheck(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  const civil=v=>typeof v==='string'&&/^(?!0000)\d{4}-\d\d-\d\d$/.test(v)&&
+    Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     typeof zoneId!=='string'||zoneId.length>128||zoneId.endsWith(' ')||!/^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(zoneId)||
+     ![expectedStart,expectedEnd,newFirst,newLast].every(civil)||expectedStart>=expectedEnd||newFirst>newLast||newLast==='9999-12-31')
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки дат личного события.');
+}
+function validatePersonalDaysConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalDaysReconcile(key,id,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки дат личного события.');
+}
+async function discardPersonalDays(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalDaysDiscard(token))===true;}catch{return false;}
+}
+function validatePersonalDeleteCheck(key,id,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision))
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры проверки удаления личного события.');
+}
+function validatePersonalDeleteConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalEditPending(key,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки изменений личного события.');
+}
+function validatePersonalBusyCheck(key,id,expectedBusy,newBusy,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  const statuses=['Free','Tentative','Busy','OOF'];
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     !statuses.includes(expectedBusy)||!statuses.includes(newBusy)||expectedBusy===newBusy)
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки занятости личного события.');
+}
+function validatePersonalBusyConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalBusyReconcile(key,id,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки занятости личного события.');
+}
+function validatePersonalReminderCheck(key,id,expectedReminder,newReminder,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  const valid=v=>v==='off'||(typeof v==='string'&&/^(?:0|[1-9][0-9]{0,4})$/.test(v)&&Number(v)<=20100);
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     !valid(expectedReminder)||!valid(newReminder)||expectedReminder===newReminder)
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки напоминания личного события.');
+}
+function validatePersonalReminderConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalReminderReconcile(key,id,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки напоминания личного события.');
+}
+function validatePersonalSensitivityCheck(key,id,expectedSensitivity,newSensitivity,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  const levels=['Normal','Personal','Private','Confidential'];
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     !levels.includes(expectedSensitivity)||!levels.includes(newSensitivity)||expectedSensitivity===newSensitivity)
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки конфиденциальности личного события.');
+}
+function validatePersonalSensitivityConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalSensitivityReconcile(key,id,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки конфиденциальности личного события.');
+}
+function validPersonalCategories(value){
+  if(typeof value!=='string'||value.length>20*(255*2+3)+1)return false;
+  let list;
+  try{list=JSON.parse(value);}catch{return false;}
+  return Array.isArray(list)&&list.length<=20&&list.every(s=>typeof s==='string'&&s.length>0&&s.length<=255&&
+    s===s.trim()&&!/[\p{Cc}\p{Bidi_Control}\p{Cs}\u2028\u2029\ufffe\uffff]/u.test(s))&&
+    new Set(list).size===list.length&&JSON.stringify(list)===value;
+}
+function validatePersonalCategoriesCheck(key,id,expectedCategories,newCategories,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     !validPersonalCategories(expectedCategories)||!validPersonalCategories(newCategories)||expectedCategories===newCategories)
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки категорий личного события.');
+}
+function validatePersonalCategoriesConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalCategoriesReconcile(key,id,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки категорий личного события.');
+}
+function validatePersonalDetailsCheck(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     !expectedSubject||!newSubject||expectedSubject===newSubject||expectedLocation===newLocation||
+     [expectedSubject,expectedLocation,newSubject,newLocation].some(v=>typeof v!=='string'||v.length>255||v!==v.trim()||
+       /[\p{Cc}\p{Bidi_Control}\p{Cs}\u2028\u2029\ufffe\uffff]/u.test(v)))
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки темы и места личного события.');
+}
+function validatePersonalDetailsConfirm(token,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+}
+function validatePersonalDetailsReconcile(key,id,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки темы и места личного события.');
+}
+function validatePersonalDescriptionCheck(key,id,expectedDescription,newDescription,revision,...extra){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(extra.length||!locationEditId(key)||!locationEditId(id)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||
+     expectedDescription===newDescription||[expectedDescription,newDescription].some(v=>typeof v!=='string'||v.length>16000||
+       /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff\p{Surrogate}\p{Bidi_Control}]/u.test(v)))
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки описания личного события.');
+}
+async function discardPersonalSchedule(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalScheduleDiscard(token))===true;}catch{return false;}
+}
+async function discardPersonalDescription(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalDescriptionDiscard(token))===true;}catch{return false;}
+}
+async function discardPersonalDetails(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalDetailsDiscard(token))===true;}catch{return false;}
+}
+async function discardPersonalCategories(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalCategoriesDiscard(token))===true;}catch{return false;}
+}
+async function discardPersonalSensitivity(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalSensitivityDiscard(token))===true;}catch{return false;}
+}
+async function discardPersonalReminder(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalReminderDiscard(token))===true;}catch{return false;}
+}
+async function discardPersonalBusy(meet,token,...extra){
+  if(extra.length||!personalEditToken(token))return false;
+  try{return (await meet?.personalBusyDiscard(token))===true;}catch{return false;}
+}
+function validatePersonalDeleteRecovery(count,...args){
+  if(writeRestricted())throw betaReadOnlyError();
+  if(args.length!==count||!args.every(locationEditId))
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки удаления личного события.');
+}
+function personalMinute(value,utc){
+  if(typeof value!=='string')return false;
+  const minute=value.slice(0,16);
+  if(!/^[1-9]\d{3}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/.test(minute))return false;
+  if(utc?!/^:00(?:\.0{1,7})?(?:Z|\+00:00)$/.test(value.slice(16)):value.length!==16)return false;
+  const date=new Date(minute+':00Z');
+  return Number.isFinite(date.getTime())&&date.toISOString().slice(0,16)===minute;
+}
+function validatePersonalScheduleCheck(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                                       newSubject,newLocation,newStart,newEnd,revision,...extra){
+  validatePersonalDetailsCheck(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision);
+  if(extra.length||!personalMinute(expectedStart,true)||!personalMinute(expectedEnd,true)||
+     expectedStart.slice(0,16)>=expectedEnd.slice(0,16)||
+     typeof zoneId!=='string'||zoneId.length>128||zoneId.endsWith(' ')||!/^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(zoneId)||
+     !personalMinute(newStart,false)||!personalMinute(newEnd,false)||newStart>=newEnd)
+    throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки расписания личного события.');
+}
+function personalEditToken(token){
+  if(typeof token!=='string'||token.length>128)return false;
+  const parts=token.split(':');
+  if(parts.length!==3||parts[0]!=='personal-edit'||!/^[1-9][0-9]*$/.test(parts[2]))return false;
+  const id=parts[1];
+  return UUID_TOKEN.test(id.startsWith('{')&&id.endsWith('}')?id.slice(1,-1):id);
+}
 function previewFields(input,required,optional={}){
   if(!input||typeof input!=='object'||Array.isArray(input))return false;
   for(const field of Reflect.ownKeys(input)){
@@ -211,18 +393,309 @@ this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
     },
     personalList:(k,withCoverage)=>withCoverage===true?this.meetCall('personalList',k,true):this.meetCall('personalList',k),
     personalInspect:(k,id)=>this.meetCall('personalInspect',k,id),
+    personalSubjectPreview:(key,id,expectedSubject,newSubject,revision)=>this.meetCall('personalSubjectPreview',key,id,expectedSubject,newSubject,revision),
+    personalSubjectStage:async(key,id,expectedSubject,newSubject,revision,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||[key,id].some(v=>!previewRef(v,4096)||/[\s\x7f-\x9f]/u.test(v))||
+        [expectedSubject,newSubject].some(v=>!previewRef(v,255,false)||/[\x7f-\x9f\u2028\u2029]/u.test(v))||
+        !newSubject.trim()||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision))throw new ExtensionUtils.ExtensionError('Недопустимые параметры изменения темы.');
+      return this.meetCall('personalSubjectStage',key,id,expectedSubject,newSubject,revision);
+    },
+    personalSubjectConfirm:async(token,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+      return this.meetCall('personalSubjectConfirm',token);
+    },
+    personalSubjectDiscard:async(token,...extra)=>{
+      if(extra.length||!personalEditToken(token))return false;
+      try{return this.meet?.personalSubjectDiscard(token)===true;}catch{return false;}
+    },
+    personalSubjectReconcile:async(key,id,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||[key,id].some(v=>!previewRef(v,4096)||/[\s\x7f-\x9f]/u.test(v)))throw new ExtensionUtils.ExtensionError('Недопустимые параметры изменения темы.');
+      return this.meetCall('personalSubjectReconcile',key,id);
+    },
+    personalLocationPreview:(key,id,expectedLocation,newLocation,revision)=>this.meetCall('personalLocationPreview',key,id,expectedLocation,newLocation,revision),
+    personalLocationStage:async(key,id,expectedLocation,newLocation,revision,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!locationEditId(key)||!locationEditId(id)||
+        [expectedLocation,newLocation].some(v=>!previewRef(v,255,false)||/[\x7f-\x9f\u2028\u2029\p{Bidi_Control}]/u.test(v))||
+        (newLocation!==''&&!newLocation.trim())||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision))throw new ExtensionUtils.ExtensionError('Недопустимые параметры изменения места.');
+      return this.meetCall('personalLocationStage',key,id,expectedLocation,newLocation,revision);
+    },
+    personalLocationConfirm:async(token,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+      return this.meetCall('personalLocationConfirm',token);
+    },
+    personalLocationDiscard:async(token,...extra)=>{
+      if(extra.length||!personalEditToken(token))return false;
+      try{return (await this.meet?.personalLocationDiscard(token))===true;}catch{return false;}
+    },
+    personalLocationReconcile:async(key,id,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры изменения места.');
+      return this.meetCall('personalLocationReconcile',key,id);
+    },
+    personalTimePreview:async(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision,...extra)=>{
+      if(extra.length||[key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision].some(v=>typeof v!=='string'))
+        throw new ExtensionUtils.ExtensionError('Недопустимые параметры сверки времени.');
+      return this.meetCall('personalTimePreview',key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision);
+    },
+    personalTimeStage:async(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!locationEditId(key)||!locationEditId(id)||
+        !personalMinute(expectedStart,true)||!personalMinute(expectedEnd,true)||expectedStart.slice(0,16)>=expectedEnd.slice(0,16)||
+        typeof zoneId!=='string'||zoneId.length>128||zoneId.endsWith(' ')||!/^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(zoneId)||
+        !personalMinute(newStart,false)||!personalMinute(newEnd,false)||newStart>=newEnd||
+        typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision))throw new ExtensionUtils.ExtensionError('Недопустимые параметры изменения времени.');
+      return this.meetCall('personalTimeStage',key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision);
+    },
+    personalTimeConfirm:async(token,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!personalEditToken(token))throw new ExtensionUtils.ExtensionError('Недопустимый токен подтверждения.');
+      return this.meetCall('personalTimeConfirm',token);
+    },
+    personalTimeDiscard:async(token,...extra)=>{
+      if(extra.length||!personalEditToken(token))return false;
+      try{return (await this.meet?.personalTimeDiscard(token))===true;}catch{return false;}
+    },
+    personalTimeReconcile:async(key,id,...extra)=>{
+      if(writeRestricted())throw betaReadOnlyError();
+      if(extra.length||!locationEditId(key)||!locationEditId(id))throw new ExtensionUtils.ExtensionError('Недопустимые параметры изменения времени.');
+      return this.meetCall('personalTimeReconcile',key,id);
+    },
+    personalDeleteCheck:async(key,id,revision,...extra)=>{
+      validatePersonalDeleteCheck(key,id,revision,...extra);
+      return this.meetCall('personalDeleteCheck',key,id,revision);
+    },
+    personalDeleteStage:async(key,id,revision,...extra)=>{
+      validatePersonalDeleteCheck(key,id,revision,...extra);
+      return this.meetCall('personalDeleteStage',key,id,revision);
+    },
+    personalDeleteConfirm:async(token,...extra)=>{
+      validatePersonalDeleteConfirm(token,...extra);
+      return this.meetCall('personalDeleteConfirm',token);
+    },
+    personalDeleteDiscard:async(token,...extra)=>{
+      if(extra.length||!personalEditToken(token))return false;
+      try{return (await this.meet?.personalDeleteDiscard(token))===true;}catch{return false;}
+    },
+    personalDeletePending:async(key,...extra)=>{
+      validatePersonalDeleteRecovery(1,key,...extra);
+      return this.meetCall('personalDeletePending',key);
+    },
+    personalDeleteReconcile:async(key,id,...extra)=>{
+      validatePersonalDeleteRecovery(2,key,id,...extra);
+      return this.meetCall('personalDeleteReconcile',key,id);
+    },
+    personalDaysCheck:async(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision,...extra)=>{
+      validatePersonalDaysCheck(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision,...extra);
+      return this.meetCall('personalDaysCheck',key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision);
+    },
+    personalDaysStage:async(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision,...extra)=>{
+      validatePersonalDaysCheck(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision,...extra);
+      return this.meetCall('personalDaysStage',key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision);
+    },
+    personalDaysConfirm:async(token,...extra)=>{
+      validatePersonalDaysConfirm(token,...extra);
+      return this.meetCall('personalDaysConfirm',token);
+    },
+    personalDaysDiscard:(token,...extra)=>discardPersonalDays(this.meet,token,...extra),
+    personalDaysReconcile:async(key,id,...extra)=>{
+      validatePersonalDaysReconcile(key,id,...extra);
+      return this.meetCall('personalDaysReconcile',key,id);
+    },
+    personalEditPending:async(key,...extra)=>{
+      validatePersonalEditPending(key,...extra);
+      return this.meetCall('personalEditPending',key);
+    },
+    personalBusyCheck:async(key,id,expectedBusy,newBusy,revision,...extra)=>{
+      validatePersonalBusyCheck(key,id,expectedBusy,newBusy,revision,...extra);
+      return this.meetCall('personalBusyCheck',key,id,expectedBusy,newBusy,revision);
+    },
+    personalBusyStage:async(key,id,expectedBusy,newBusy,revision,...extra)=>{
+      validatePersonalBusyCheck(key,id,expectedBusy,newBusy,revision,...extra);
+      return this.meetCall('personalBusyStage',key,id,expectedBusy,newBusy,revision);
+    },
+    personalBusyConfirm:async(token,...extra)=>{
+      validatePersonalBusyConfirm(token,...extra);
+      return this.meetCall('personalBusyConfirm',token);
+    },
+    personalBusyDiscard:(token,...extra)=>discardPersonalBusy(this.meet,token,...extra),
+    personalBusyReconcile:async(key,id,...extra)=>{
+      validatePersonalBusyReconcile(key,id,...extra);
+      return this.meetCall('personalBusyReconcile',key,id);
+    },
+    personalReminderCheck:async(key,id,expectedReminder,newReminder,revision,...extra)=>{
+      validatePersonalReminderCheck(key,id,expectedReminder,newReminder,revision,...extra);
+      return this.meetCall('personalReminderCheck',key,id,expectedReminder,newReminder,revision);
+    },
+    personalReminderStage:async(key,id,expectedReminder,newReminder,revision,...extra)=>{
+      validatePersonalReminderCheck(key,id,expectedReminder,newReminder,revision,...extra);
+      return this.meetCall('personalReminderStage',key,id,expectedReminder,newReminder,revision);
+    },
+    personalReminderConfirm:async(token,...extra)=>{
+      validatePersonalReminderConfirm(token,...extra);
+      return this.meetCall('personalReminderConfirm',token);
+    },
+    personalReminderDiscard:(token,...extra)=>discardPersonalReminder(this.meet,token,...extra),
+    personalReminderReconcile:async(key,id,...extra)=>{
+      validatePersonalReminderReconcile(key,id,...extra);
+      return this.meetCall('personalReminderReconcile',key,id);
+    },
+    personalSensitivityCheck:async(key,id,expectedSensitivity,newSensitivity,revision,...extra)=>{
+      validatePersonalSensitivityCheck(key,id,expectedSensitivity,newSensitivity,revision,...extra);
+      return this.meetCall('personalSensitivityCheck',key,id,expectedSensitivity,newSensitivity,revision);
+    },
+    personalSensitivityStage:async(key,id,expectedSensitivity,newSensitivity,revision,...extra)=>{
+      validatePersonalSensitivityCheck(key,id,expectedSensitivity,newSensitivity,revision,...extra);
+      return this.meetCall('personalSensitivityStage',key,id,expectedSensitivity,newSensitivity,revision);
+    },
+    personalSensitivityConfirm:async(token,...extra)=>{
+      validatePersonalSensitivityConfirm(token,...extra);
+      return this.meetCall('personalSensitivityConfirm',token);
+    },
+    personalSensitivityDiscard:(token,...extra)=>discardPersonalSensitivity(this.meet,token,...extra),
+    personalSensitivityReconcile:async(key,id,...extra)=>{
+      validatePersonalSensitivityReconcile(key,id,...extra);
+      return this.meetCall('personalSensitivityReconcile',key,id);
+    },
+    personalCategoriesCheck:async(key,id,expectedCategories,newCategories,revision,...extra)=>{
+      validatePersonalCategoriesCheck(key,id,expectedCategories,newCategories,revision,...extra);
+      return this.meetCall('personalCategoriesCheck',key,id,expectedCategories,newCategories,revision);
+    },
+    personalCategoriesStage:async(key,id,expectedCategories,newCategories,revision,...extra)=>{
+      validatePersonalCategoriesCheck(key,id,expectedCategories,newCategories,revision,...extra);
+      return this.meetCall('personalCategoriesStage',key,id,expectedCategories,newCategories,revision);
+    },
+    personalCategoriesConfirm:async(token,...extra)=>{
+      validatePersonalCategoriesConfirm(token,...extra);
+      return this.meetCall('personalCategoriesConfirm',token);
+    },
+    personalCategoriesDiscard:(token,...extra)=>discardPersonalCategories(this.meet,token,...extra),
+    personalCategoriesReconcile:async(key,id,...extra)=>{
+      validatePersonalCategoriesReconcile(key,id,...extra);
+      return this.meetCall('personalCategoriesReconcile',key,id);
+    },
+    personalDetailsCheck:async(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision,...extra)=>{
+      validatePersonalDetailsCheck(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision,...extra);
+      return this.meetCall('personalDetailsCheck',key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision);
+    },
+    personalDetailsStage:async(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision,...extra)=>{
+      validatePersonalDetailsCheck(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision,...extra);
+      return this.meetCall('personalDetailsStage',key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision);
+    },
+    personalDetailsConfirm:async(token,...extra)=>{
+      validatePersonalDetailsConfirm(token,...extra);
+      return this.meetCall('personalDetailsConfirm',token);
+    },
+    personalDetailsDiscard:(token,...extra)=>discardPersonalDetails(this.meet,token,...extra),
+    personalDetailsReconcile:async(key,id,...extra)=>{
+      validatePersonalDetailsReconcile(key,id,...extra);
+      return this.meetCall('personalDetailsReconcile',key,id);
+    },
+    personalDescriptionCheck:async(key,id,expectedDescription,newDescription,revision,...extra)=>{
+      validatePersonalDescriptionCheck(key,id,expectedDescription,newDescription,revision,...extra);
+      return this.meetCall('personalDescriptionCheck',key,id,expectedDescription,newDescription,revision);
+    },
+    personalDescriptionStage:async(key,id,expectedDescription,newDescription,revision,...extra)=>{
+      validatePersonalDescriptionCheck(key,id,expectedDescription,newDescription,revision,...extra);
+      return this.meetCall('personalDescriptionStage',key,id,expectedDescription,newDescription,revision);
+    },
+    personalDescriptionDiscard:(token,...extra)=>discardPersonalDescription(this.meet,token,...extra),
+    personalScheduleCheck:async(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                                newSubject,newLocation,newStart,newEnd,revision,...extra)=>{
+      const args=[key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,newSubject,newLocation,newStart,newEnd,revision];
+      validatePersonalScheduleCheck(...args,...extra);
+      return this.meetCall('personalScheduleCheck',...args);
+    },
+    personalScheduleStage:async(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                                newSubject,newLocation,newStart,newEnd,revision,...extra)=>{
+      const args=[key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,newSubject,newLocation,newStart,newEnd,revision];
+      validatePersonalScheduleCheck(...args,...extra);
+      return this.meetCall('personalScheduleStage',...args);
+    },
+    personalScheduleDiscard:(token,...extra)=>discardPersonalSchedule(this.meet,token,...extra),
     start:async()=>this.ensure(),inspect:async()=>{await this.ensure();return this.inspectCalendars();},clearCache:async k=>{await this.ensure();await this.clearCache(k);},localInventory:async()=>{await this.ensure();return this.localInventory();},forgetLocal:async(k,o)=>{await this.ensure();return this.forgetLocal(k,o);},forgetOrphan:async(n,o)=>{await this.ensure();return this.forgetOrphan(n,o);},meetContext:async t=>{await this.ensure();const c=this.uiContexts.get(t);this.uiContexts.delete(t);return c&&c.until>Date.now()?c:null;},meetList:(k,withCoverage)=>withCoverage===true?this.meetCall('list',k,true):this.meetCall('list',k),meetInspect:(k,s)=>this.meetCall('inspectInvitation',k,s),meetMail:(a,id)=>this.meetCall('mailSource',a,id),meetProposalMail:(a,id)=>this.meetCall('proposalMail',a,id),personalCreate:(k,d)=>this.meetCall('previewPersonal',k,d),meetCreate:(k,d)=>this.meetCall('previewCreate',k,d),meetReply:(k,s,a,p,c)=>this.meetCall('previewReply',k,s,a,p,c),configure:async(...a)=>{await this.ensure();await this.configure(...a);},refresh:(k,mode)=>this.refresh(k,mode),signIn:async k=>{await this.ensure();const b=this.bindings.get(k);if(b?.auth==='basic'&&await this.prompt(b,true))await this.syncFor(k,true);}}};}
   nativeBookSelected(key,id,q){const b=this.bindings.get(key);if(!b||id!=='ews-gal-'+b.hash||typeof q!=='string')return false;try{const w=win(),tm=w.document.getElementById('tabmail'),tb=tm.currentTabInfo,br=tb?.browser||tm.selectedBrowser;if(br?.currentURI?.spec?.split(/[?#]/)[0]!=='about:addressbook')return false;const doc=br.contentDocument,tree=doc?.getElementById('books'),term=doc?.getElementById('searchInput');return tree?.getRowAtIndex(tree.selectedIndex)?.dataset?.uid===id&&term?.value?.trim()===q.trim();}catch{return false;}}
   // orgMasterRosterPreview закрыт на публичном входе: он читает EWS и сохраняет токен в памяти, а запись делает confirm.
-  async meetCall(method,...args){const masterConfirm=method==='orgMasterConfirm';if(masterConfirm)method='confirm';await this.ensure();if(writeRestricted()&&['previewCreate','previewPlanned','previewPersonal','previewReply','orgPreview','orgMasterPreview','orgProposalPreview','proposalMail','occPreview','occCancelPreview','confirm'].includes(method)){
+  async meetCall(method,...args){
+    if(method==='personalDaysDiscard')return discardPersonalDays(this.meet,...args);
+    const daysConfirm=method==='personalDaysConfirm';
+    const daysReview=method==='personalDaysCheck'||method==='personalDaysStage'||method==='personalDaysReconcile';
+    if(daysConfirm)validatePersonalDaysConfirm(...args);
+    else if(method==='personalDaysReconcile')validatePersonalDaysReconcile(...args);
+    else if(daysReview)validatePersonalDaysCheck(...args);
+    const deleteRecovery=method==='personalDeletePending'||method==='personalDeleteReconcile';
+    const deleteReview=deleteRecovery||method==='personalDeleteCheck'||method==='personalDeleteStage';
+    const deleteConfirm=method==='personalDeleteConfirm';
+    if(deleteConfirm)validatePersonalDeleteConfirm(...args);
+    else if(deleteRecovery)validatePersonalDeleteRecovery(method==='personalDeletePending'?1:2,...args);
+    else if(deleteReview)validatePersonalDeleteCheck(...args);
+    const editPending=method==='personalEditPending';
+    if(editPending)validatePersonalEditPending(...args);
+    if(method==='personalBusyDiscard')return discardPersonalBusy(this.meet,...args);
+    const busyConfirm=method==='personalBusyConfirm';
+    const busyReview=method==='personalBusyCheck'||method==='personalBusyStage'||method==='personalBusyReconcile';
+    if(busyConfirm)validatePersonalBusyConfirm(...args);
+    else if(method==='personalBusyReconcile')validatePersonalBusyReconcile(...args);
+    else if(busyReview)validatePersonalBusyCheck(...args);
+    if(method==='personalReminderDiscard')return discardPersonalReminder(this.meet,...args);
+    const reminderConfirm=method==='personalReminderConfirm';
+    const reminderReview=method==='personalReminderCheck'||method==='personalReminderStage'||method==='personalReminderReconcile';
+    if(reminderConfirm)validatePersonalReminderConfirm(...args);
+    else if(method==='personalReminderReconcile')validatePersonalReminderReconcile(...args);
+    else if(reminderReview)validatePersonalReminderCheck(...args);
+    if(method==='personalSensitivityDiscard')return discardPersonalSensitivity(this.meet,...args);
+    const sensitivityConfirm=method==='personalSensitivityConfirm';
+    const sensitivityReview=method==='personalSensitivityCheck'||method==='personalSensitivityStage'||method==='personalSensitivityReconcile';
+    if(sensitivityConfirm)validatePersonalSensitivityConfirm(...args);
+    else if(method==='personalSensitivityReconcile')validatePersonalSensitivityReconcile(...args);
+    else if(sensitivityReview)validatePersonalSensitivityCheck(...args);
+    if(method==='personalCategoriesDiscard')return discardPersonalCategories(this.meet,...args);
+    const categoriesConfirm=method==='personalCategoriesConfirm';
+    const categoriesReview=method==='personalCategoriesCheck'||method==='personalCategoriesStage'||method==='personalCategoriesReconcile';
+    if(categoriesConfirm)validatePersonalCategoriesConfirm(...args);
+    else if(method==='personalCategoriesReconcile')validatePersonalCategoriesReconcile(...args);
+    else if(categoriesReview)validatePersonalCategoriesCheck(...args);
+    if(method==='personalDetailsDiscard')return discardPersonalDetails(this.meet,...args);
+    const detailsConfirm=method==='personalDetailsConfirm';
+    const detailsReview=method==='personalDetailsCheck'||method==='personalDetailsStage'||method==='personalDetailsReconcile';
+    if(detailsConfirm)validatePersonalDetailsConfirm(...args);
+    else if(method==='personalDetailsReconcile')validatePersonalDetailsReconcile(...args);
+    else if(detailsReview)validatePersonalDetailsCheck(...args);
+    if(method==='personalDescriptionDiscard')return discardPersonalDescription(this.meet,...args);
+    const descriptionReview=method==='personalDescriptionCheck'||method==='personalDescriptionStage';
+    if(descriptionReview)validatePersonalDescriptionCheck(...args);
+    if(method==='personalScheduleDiscard')return discardPersonalSchedule(this.meet,...args);
+    const scheduleReview=method==='personalScheduleCheck'||method==='personalScheduleStage';
+    if(scheduleReview)validatePersonalScheduleCheck(...args);
+    const personalReview=deleteReview||daysReview||editPending||busyReview||reminderReview||sensitivityReview||categoriesReview||detailsReview||descriptionReview||scheduleReview;
+    const masterConfirm=method==='orgMasterConfirm';if(masterConfirm)method='confirm';
+    try{await this.ensure();}catch(e){
+      if(deleteConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение удаления личного события.');
+      if(daysConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение изменения дат личного события.');
+      if(busyConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение изменения занятости личного события.');
+      if(reminderConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение изменения напоминания личного события.');
+      if(sensitivityConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение изменения конфиденциальности личного события.');
+      if(categoriesConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение изменения категорий личного события.');
+      if(detailsConfirm)throw new ExtensionUtils.ExtensionError('Не удалось подготовить подтверждение изменения темы и места личного события.');
+      if(!personalReview)throw e;
+      throw new ExtensionUtils.ExtensionError('Не удалось подготовить просмотр личного события.');
+    }
+    if(writeRestricted()&&['previewCreate','previewPlanned','previewPersonal','previewReply','orgPreview','orgMasterPreview','orgProposalPreview','proposalMail','occPreview','occCancelPreview','confirm'].includes(method)){
     const error=new ExtensionUtils.ExtensionError(BETA_READONLY);
     setEwsErrorCode(error,'BETA_READONLY');
     throw error;
   }
-    try{return await this.meet[method](...args);}catch(e){if(!masterConfirm){if(typeof e.code!=='string')Services.console.logStringMessage('EWS: '+method+' — '+(e.name||'Error'));if(['HTTP429','HTTP503','ErrorServerBusy'].includes(e?.code)){const b=this.bindings.get(args[0]);if(b)b.backoff=Date.now()+Math.min(86400000,Math.max(15000,Number(e.delay)||60000));}}
+    const personalConfirm=method==='personalSubjectConfirm'||method==='personalLocationConfirm'||method==='personalTimeConfirm'||deleteConfirm||daysConfirm||busyConfirm||reminderConfirm||sensitivityConfirm||categoriesConfirm||detailsConfirm;
+    const personalEdit=personalConfirm||method==='personalSubjectStage'||method==='personalSubjectReconcile'||method==='personalLocationStage'||method==='personalLocationReconcile'||method==='personalTimeStage'||method==='personalTimeReconcile'||personalReview;
+    if(personalEdit&&writeRestricted())throw betaReadOnlyError();
+    try{return await this.meet[method](...args);}catch(e){if(!masterConfirm&&!personalConfirm){if(!personalEdit&&typeof e.code!=='string')Services.console.logStringMessage('EWS: '+method+' — '+(e.name||'Error'));if(['HTTP429','HTTP503','ErrorServerBusy'].includes(e?.code)){const b=this.bindings.get(args[0]);if(b)b.backoff=Date.now()+Math.min(86400000,Math.max(15000,Number(e.delay)||60000));}}
     const msg={AllDayUnsupported:'Изменение экземпляра встречи на весь день недоступно. Отмена этого экземпляра по-прежнему возможна.',
       RosterInvalid:'Не удалось однозначно определить состав. Откройте встречу заново.',RosterEmpty:'Нельзя удалить последнего участника или ресурс. Для прекращения встречи используйте отмену для всех.',RosterLimit:'Укажите от 1 до 100 адресатов, не включая организатора.',RosterResourceRole:'Нельзя превратить существующего сотрудника в ресурс или ресурс в сотрудника.',RosterRoleSwap:'Нельзя в одной отправке менять роли участников одновременно в обоих направлениях. Разделите изменения и проверьте каждую рассылку.',NotOrganizer:'Эту команду может выполнить только организатор в своём основном календаре.',OrganizerRights:'Нет права на операцию либо Exchange не дал полный проверяемый список получателей.',OrganizerSeries:'Это серия или отдельное вхождение серии. Изменения не отправлены.',OrganizerAllDay:'Изменения встреч на весь день пока не поддерживаются.',NotSeries:'Мастер серии не найден или не является мастером. Просмотр невозможен, ничего не отправлено.',SeriesCancelled:'Серия отменена организатором. Просмотр и изменения недоступны.',NotSentMeeting:'Это не активная отправленная встреча организатора.',NoChange:'Нет изменений для отправки.',NothingPending:'Для этой встречи нет неподтверждённой операции.',CancelUnverifiedMissing:'Исходная встреча больше не активна, но результат рассылки отмены не подтверждён. Повторной рассылки не будет. Проверьте сообщение в «Отправленных» Exchange.',OrganizerUncertain:'Результат операции пока не подтверждён. Повторной рассылки не будет. Используйте «Проверить без повторной отправки» и сверьтесь с календарём и отправленными сообщениями в Exchange.',ErrorStaleObject:'Сервер уже изменил эту версию встречи. Откройте её заново.',ErrorInvalidChangeKey:'Версия встречи устарела. Откройте её заново.',SlotChanged:'Занятость изменилась. Выберите другое время в планировщике: приглашение не отправлено.',HTTP429:'Exchange ограничил частоту запросов. Повторите позже.',HTTP503:'Exchange временно недоступен. Повторите позже.',DirectoryQuery:'Для поиска в адресной книге введите от 2 до 128 символов имени или адреса, без шаблонов.',PlannerRange:'Проверьте границы рабочего дня, шаг 15 минут и длительность встречи (до 8 часов).',PlannerLimit:'Можно проверить до 30 адресов вместе с организатором и ресурсами.',AvailabilityIncomplete:'Exchange вернул неполное расписание. Свободное время не подтверждено.',RoomListExpired:'Обновите список переговорных и выберите группу заново.',Unavailable:'Календарь недоступен или Thunderbird работает без сети.',Authentication:'Сначала войдите в EWS через настройки дополнения.',WrongPrincipal:'Авторизация принадлежит другому ящику. Отправка запрещена.',IdentityChanged:'Изменилась почтовая учётная запись. Откройте встречу заново.',WrongFolder:'Приглашение находится не в папке выбранного владельца.',NotManaged:'У этого письма нет подходящего корпоративного ящика.',RequestMissing:'Приглашение не найдено во «Входящих» или в календаре выбранного ящика. Проверьте его в Exchange.',NotInvitation:'Это не поддерживаемое приглашение, адресованное выбранному ящику.',InvalidMessageId:'У письма нет однозначного Message-ID.',SeriesUnsupported:'Ответы на серии и отдельные экземпляры пока не поддерживаются.',Ambiguous:'Совпадение неоднозначно. Ответ не отправлен.',Stale:'Организатор или Exchange изменил встречу. Откройте её заново.',NoReply:'Этот ответ не разрешён сервером.',NotProposal:'Это письмо не является ответом участника на встречу: в нём нет связанного элемента календаря.',NoProposal:'В этом ответе участника нет предложенного времени — принимать нечего. Ответ не отправлен.',NotProposable:'Exchange не разрешает предлагать другое время для этой встречи (нет возможности ProposeNewTime). Ответ не отправлен.',ProposeAllDay:'Для встречи на весь день предложить другое время нельзя. Отправьте ответ без предложения.',InvalidProposal:'Проверьте предложенное время: начало и окончание в пределах 30 суток, окончание позже начала, комментарий не длиннее 1024 символов.',InvalidComment:'Комментарий к ответу — до 1024 символов, без служебных символов и незавершённых символов Unicode.',CommentConflict:'Текст комментария задаётся в одном месте: либо в блоке «Предложить другое время», либо в поле комментария к ответу. Отправка не выполнялась.',AlreadyReplied:'Ответ уже применён в Exchange — повторная отправка не нужна и не выполнялась. Откройте приглашение заново, чтобы увидеть текущее состояние.',Uncertain:'Сервер мог принять отправку. Автоповтора нет. Проверьте календарь и «Отправленные» в Exchange, не создавайте дубликат.',PreviewExpired:'Подтверждение уже использовано или истекло. Откройте предпросмотр заново.',InvalidDraft:'Проверьте тему и текст встречи.',InvalidDate:'Проверьте начало и окончание встречи.',InvalidAllDay:'Для события на весь день начало и конец должны быть в полночь, длительность — целое число суток.',InvalidReminder:'Напоминание задаётся целым числом минут от 0 до 20160.',InvalidBusy:'Выберите занятость: свободен, под вопросом, занят или отсутствую.',InvalidSensitivity:'Выберите видимость: обычная, личная, приватная или конфиденциальная.',InvalidCategories:'Категорий не больше 20, каждая непустая, не длиннее 255 символов и без повторов.',InvalidAddress:'Укажите от 1 до 100 почтовых адресов участников.',DuplicateAddress:'Организатор или один из участников указан дважды.',JournalInvalid:'Локальный журнал повреждён. Отправка заблокирована.',JournalFull:'Локальный журнал заполнен. Отправка заблокирована.',JournalWrite:'Сбой при работе с журналом отправки. Отправка не выполнялась; повторите операцию.',ServerBusy:'Exchange временно ограничил запросы.',ErrorAccessDenied:'Exchange отказал в доступе. Отправка не подтверждена.',ErrorIrresolvableConflict:'Версия приглашения изменилась. Откройте его заново.'};
-    if(masterConfirm){
+    if(masterConfirm||personalEdit){
       // Текст, имя и произвольный код ошибки могут содержать токен.
       const code=e?.code;
       const known=typeof code==='string'&&code!==args[0]&&Object.hasOwn(msg,code);

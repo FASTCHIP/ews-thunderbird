@@ -315,17 +315,17 @@ scenarios.set(restrictedScenario,async options=>{
   }
   assertUnchanged(s,b,before);
 });
-scenarios.set('Схема: необязательный строковый source и точный набор из 40 функций',()=>{
+scenarios.set('Схема: необязательный строковый source и точный набор из 98 функций',()=>{
   const functions=schema.find(ns=>ns.namespace==='ewsReader').functions;
   const expected=new Set([
     'start','inspect','clearCache','localInventory','forgetLocal','forgetOrphan','configure','refresh','signIn',
     'meetList','meetInspect','meetAttachment','meetAttachmentMail','meetMail','meetProposalMail','meetCreate',
-    'personalList','personalInspect','personalCreate','meetReply','meetConfirm','meetContext','directorySearch','nativeDirectorySearch','roomLists',
+    'personalList','personalInspect','personalSubjectPreview','personalSubjectStage','personalSubjectConfirm','personalSubjectDiscard','personalSubjectReconcile','personalLocationPreview','personalLocationStage','personalLocationConfirm','personalLocationDiscard','personalLocationReconcile','personalTimePreview','personalTimeStage','personalTimeConfirm','personalTimeDiscard','personalTimeReconcile','personalDeleteCheck','personalDeleteStage','personalDeleteConfirm','personalDeleteDiscard','personalDeletePending','personalDeleteReconcile','personalDaysCheck','personalDaysStage','personalDaysConfirm','personalDaysDiscard','personalDaysReconcile','personalEditPending','personalBusyCheck','personalBusyStage','personalBusyConfirm','personalBusyDiscard','personalBusyReconcile','personalReminderCheck','personalReminderStage','personalReminderConfirm','personalReminderDiscard','personalReminderReconcile','personalSensitivityCheck','personalSensitivityStage','personalSensitivityConfirm','personalSensitivityDiscard','personalSensitivityReconcile','personalCategoriesCheck','personalCategoriesStage','personalCategoriesConfirm','personalCategoriesDiscard','personalCategoriesReconcile','personalDetailsCheck','personalDetailsStage','personalDetailsConfirm','personalDetailsDiscard','personalDetailsReconcile','personalDescriptionCheck','personalDescriptionStage','personalDescriptionDiscard','personalScheduleCheck','personalScheduleStage','personalScheduleDiscard','personalCreate','meetReply','meetConfirm','meetContext','directorySearch','nativeDirectorySearch','roomLists',
     'roomSearch','availability','plannedCreate','orgList','orgInspect','orgMasterPreview','orgMasterRosterPreview',
     'orgMasterConfirm','orgProposalPreview',
     'orgRecover','orgPreview','occPreview','occCancelPreview','occRecover','occPending',
   ]);
-  assert.equal(functions.length,40);
+  assert.equal(functions.length,98);
   assert.deepEqual(new Set(functions.map(fn=>fn.name)),expected);
   const fn=functions.find(entry=>entry.name==='directorySearch');
   assert.equal(fn.async,true);

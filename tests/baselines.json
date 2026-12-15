@@ -245,6 +245,25 @@
     "preset"
    ],
    "successors": [
+    "0.7.0",
+    "candidate"
+   ]
+  },
+  "0.7.0": {
+   "file": "dist/ews-calendar-0.7.0.xpi",
+   "version": "0.7.0",
+   "tb": "140",
+   "presetPatch": false,
+   "sha256": "c415695743135ab4c5714c9a57038165468339a328ff10467e8a2171731ac124",
+   "capabilities": [
+    "reader",
+    "meetings",
+    "planner",
+    "organizer",
+    "roster",
+    "preset"
+   ],
+   "successors": [
     "candidate"
    ]
   },

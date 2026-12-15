@@ -60,8 +60,12 @@ class TestSuccessors(unittest.TestCase):
         require('0.6.8', 'roster')
 
     def test_069_successor_candidate(self):
-        self.assertEqual(successors('0.6.9'), ['candidate'])
+        self.assertEqual(successors('0.6.9'), ['0.7.0', 'candidate'])
         require('0.6.9', 'roster')
+
+    def test_070_successor_candidate(self):
+        self.assertEqual(successors('0.7.0'), ['candidate'])
+        require('0.7.0', 'roster')
 
     def test_tb158_no_successors(self):
         self.assertEqual(successors('0.6.3-tb158'), [])
@@ -88,6 +92,7 @@ class TestValidateUpgrade(unittest.TestCase):
         validate_upgrade('0.6.6', '0.6.7')
         validate_upgrade('0.6.7', '0.6.8')
         validate_upgrade('0.6.8', '0.6.9')
+        validate_upgrade('0.6.9', '0.7.0')
 
     def test_candidate_required(self):
         with self.assertRaises(BaselineError) as ctx:

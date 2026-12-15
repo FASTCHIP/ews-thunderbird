@@ -102,7 +102,7 @@ function hasLabel(node) {
 const meetingHooks = `allDay body busy cancel categories commentNote controls details end event fromMail
   loadEvent location meetingEndDate meetingStartDate newForm occAudience occBox occCancelPreview occDate occEnd occMessage occPreview occStart
   optional orgCancelBox orgDetail orgEvent orgPanel orgReason outAttachments outAttachList outAttachPick outAttachStatus owner pAllDay pAllDayHint pBody pBrowse pBrowseStatus pBusy pCandidate pCategories pDetail pList pOpen pEnd
-  pCount pCoverage pEndLabel pLocation pMessage pPreview pReminder pSearch pSensitivity pStart pStartLabel pSubject personalForm picker planDuration plannerPanel previewCreate
+  pCount pCoverage pEndLabel pLocation pLocationDraft pNewLocation pClearLocation pCheckLocation pLocationDiff pLocationActions pLocationReconcileActions pLocationReconcileStatus pCheckDetails pDetailsHint pDetailsDiff pBusyDraft pNewBusy pCheckBusy pBusyDiff pReminderDraft pReminderMode pReminderMinutes pCheckReminder pReminderDiff pSensitivityDraft pEditSensitivity pCheckSensitivity pSensitivityDiff pCategoriesDraft pEditCategories pCheckCategories pCategoriesDiff pTimeDraft pTimeHint pTimeDiff pCheckTime pNewStart pNewEnd pTimeActions pTimeReconcileActions pTimeReconcileStatus pCheckDelete pDeleteStatus pRecovery pPendingList pPendingChoice pPendingCheck pPendingClear pPendingStatus pEditRecovery pEditPendingList pEditPendingChoice pEditPendingCheck pEditPendingClear pEditPendingStatus pMessage pPreview pReconcile pReconcileStatus pReminder pSearch pSensitivity pStart pStartLabel pSubject pNewSubject pSubjectActions pSubjectDiff pSubjectDraft personalForm picker planDuration plannerPanel previewCreate
   proposeBox proposeAllDayNote proposeComment proposeEnd proposeOn proposeStart
   recCount recCountRow recDayOfMonth recDayOfMonthRow recDays recEndDate recEndDateRow recEndKind recInterval
   recMessage recOptions recPattern recSummary recurrenceBlock
@@ -357,7 +357,7 @@ test('поиск по теме в загруженном кэше и отдел�
   assert.match(text(hint), /только.*загруж.*кэш.*Esc.*очист/iu);
   assert.equal(count.attrs.get('role'), 'status');
   assert.equal(text(count), '');
-  assert.deepEqual(nodes.filter(n => within(n, panel) && n.name === 'button').map(n => n.attrs.get('id')), ['pList', 'pOpen']);
+  assert.deepEqual(nodes.filter(n => within(n, panel) && n.name === 'button').map(n => n.attrs.get('id')), ['pList', 'pOpen', 'pCheckDelete', 'pReconcile', 'pCheckLocation', 'pCheckDetails', 'pCheckBusy', 'pCheckReminder', 'pCheckSensitivity', 'pCheckCategories', 'pCheckTime']);
 });
 
 test('период копии — отдельный видимый статус рядом со счётчиком вне форм', () => {

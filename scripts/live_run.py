@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 
-RELEASE = '0.6.9'
+RELEASE = '0.7.0'
 DIST = Path(f'dist/ews-calendar-{RELEASE}.xpi')
 TESTS = Path('tests')
 AUDIT = Path('audit')
@@ -90,7 +90,7 @@ def command(args, name, audit):
     if mode:
         cmd += [f'--{mode}']
     if name == 'roster158':
-        cmd += ['--previous-release', '0.6.8']
+        cmd += ['--previous-release', '0.6.9']
     return cmd
 
 

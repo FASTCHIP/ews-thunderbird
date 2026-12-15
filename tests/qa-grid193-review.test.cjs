@@ -237,7 +237,7 @@ function schema(code){
  const {api}=reader(code);
  const {functions,events}=JSON.parse(read('xpi/schema.json')).find(n=>n.namespace==='ewsReader');
  const names=functions.map(f=>f.name);
- assert.equal(names.length,40);assert.equal(new Set(names).size,40);
+ assert.equal(names.length,98);assert.equal(new Set(names).size,98);
  const actual=Object.keys(api).filter(k=>typeof api[k]==='function');
  assert.deepEqual(actual.sort(),names.sort());
  assert.deepEqual(Object.keys(api).filter(k=>typeof api[k]!=='function'),events.map(e=>e.name));
@@ -300,7 +300,7 @@ const cases=new Map([
  ['availability: false, эталон legacy/planner',code=>availability(code,[false])],
  ['availability: true, RequestedView и working',code=>availability(code,[true])],
  ['availability: ExtensionError до I/O',rejection],
- ['schema: 40 методов, точная сигнатура и default=false для Gecko',schema]
+ ['schema: 98 методов, точная сигнатура и default=false для Gecko',schema]
 ]);
 for(const allDay of [false,true])for(const [id,check] of Object.entries(dateChecks))
  cases.set(`личное событие ${allDay?'весь день':'по часам'}: ${id}`,async code=>{

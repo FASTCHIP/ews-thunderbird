@@ -72,7 +72,7 @@ async function harness(){
   value:'',textContent:'',hidden:false,append(){},replaceChildren(){}
  }]));
  const ui={bind(){}};
- const ctx=vm.createContext({document:{getElementById:id=>nodes.get(id)??null,querySelectorAll:()=>[]},
+ const ctx=vm.createContext({document:{getElementById:id=>nodes.get(id)??null,createElement:tag=>({tag,setAttribute(){}}),querySelectorAll:()=>[]},
   location:{hash:''},browser:{ewsReader:{inspect:async()=>({calendars:[]})}},
   RosterUI:ui,PlannerUI:{...ui,clearResults(){}},OrganizerUI:{...ui,reset(){}}});
  vm.runInContext(script,ctx,{filename:'xpi/meetings.js'});

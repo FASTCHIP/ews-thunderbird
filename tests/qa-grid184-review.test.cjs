@@ -380,7 +380,19 @@ verify('API: точный новый текст, остальные байты �
     // a002: к остатку добавлены ровно два метода чтения personalList и personalInspect.
     // a052: только personalList принимает необязательный признак withCoverage.
     // a058: только meetList добавляет тот же необязательный признак withCoverage.
-    '72357b54c0d7b0bdf216ae73e831e186daf9e291cbc23b19b8f9992dc9d32fab','байты api.js без ProposeAllDay и AllDayUnsupported');
+    // a060: только один новый маршрут чтения personalSubjectPreview.
+    // a067: три маршрута редактирования темы, проверка токена и защита meetCall.
+    // a068: personalSubjectReconcile и его ограничение в meetCall.
+    // a069: добавлен только маршрут чтения personalLocationPreview.
+    // a070: отдельное сохранение места и общий барьер подтверждения.
+    // a071: только один новый маршрут чтения personalTimePreview.
+    // a072: отдельное подтверждение переноса времени.
+    // a074: только проверка права удаления и валидация на обеих границах.
+    // a077: предпросмотр перемещения и локальный отзыв, без подтверждения.
+    // a078: список попыток и сверка без повтора.
+    // a079: отдельное подтверждение перемещения только по токену.
+    // a080: отдельная строгая сверка дат без токена и записи.
+    'b5c97a01df7d017efe0e49095d24679f60855771bf31f4e92f9590d07e9f0f8c','байты api.js без ProposeAllDay и AllDayUnsupported');
 },[
   ['точный текст API','api',apiEntry,"ProposeAllDay:'Другой текст.',"],
   ['публичный набор API','api','getAPI(context){return {ewsReader:{','getAPI(context){return {ewsReader:{extra(){},'],

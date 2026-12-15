@@ -176,12 +176,12 @@ for(const kind of ['calendar','request'])for(const [name,error,want] of attachme
 test('api.js соответствует обоим байтовым снимкам прежнего QA',()=>{
   const firstEntry="AllDayUnsupported:'Изменение экземпляра встречи на весь день недоступно. Отмена этого экземпляра по-прежнему возможна.',\n      ";
   const mapStart='const msg={'+firstEntry;
-  const first=apiSource.indexOf('    '+mapStart),last=apiSource.indexOf('\n    if(masterConfirm){',first);
+  const first=apiSource.indexOf('    '+mapStart),last=apiSource.indexOf('\n    if(masterConfirm||personalEdit){',first);
   assert.ok(first>=0&&last>first,'Границы карты meetCall');
   assert.equal(sha(apiSource.slice(first,last)),'4364e429180755db056c4f8b8dc3d08844786559d00ef1e3491d2808488819f0','Карта grid186');
   const rest=substitute(substitute(apiSource,mapStart,'const msg={'),
     "ProposeAllDay:'Для встречи на весь день предложить другое время нельзя. Отправьте ответ без предложения.',",'');
-  assert.equal(sha(rest),'72357b54c0d7b0bdf216ae73e831e186daf9e291cbc23b19b8f9992dc9d32fab','Остаток API с personalList и personalInspect');
+  assert.equal(sha(rest),'b5c97a01df7d017efe0e49095d24679f60855771bf31f4e92f9590d07e9f0f8c','Остаток API с изменением темы, места и времени, сверкой дат и проверкой, предпросмотром, подтверждением и сверкой удаления');
 });
 
 class ExtensionError extends Error{}

@@ -40,7 +40,7 @@
 <button type="submit" id="previewCreate">Проверить приглашение</button></form>
 <section id="pBrowse" hidden aria-labelledby="pBrowseTitle">
 <h2 id="pBrowseTitle">Просмотр существующего события</h2>
-<p class="hint" id="pBrowseHint">В кэше ищем одиночные записи без гостей: с указанным временем или на весь день. Для событий на весь день показываем даты по последний день включительно. Только при открытии Exchange проверит, что это ваше личное событие. Просмотр не меняет черновик.</p>
+<p class="hint" id="pBrowseHint">В кэше ищем одиночные записи без гостей: с указанным временем или на весь день. Для событий на весь день показываем даты по последний день включительно. Только при открытии Exchange проверит, что это ваше личное событие. Просмотр не меняет черновик. Тема, место и время сохраняются отдельно, если изменение доступно. Если результат неизвестен, откройте событие и проверьте сохранение, не повторяя его.</p>
 <p class="hint" id="pSearchHint">Поиск только среди загруженных записей из кэша. Esc — очистить поиск.</p>
 <div class="row"><button id="pList" type="button" aria-describedby="pBrowseHint">Показать кандидатов</button>
 <label for="pSearch">Поиск по теме<input id="pSearch" type="search" autocomplete="off" aria-controls="pCandidate" aria-describedby="pSearchHint" disabled></label>
@@ -49,6 +49,60 @@
 <label for="pCandidate">Запись из кэша<select id="pCandidate" aria-describedby="pBrowseHint" disabled></select></label>
 <button id="pOpen" type="button" disabled>Проверить и открыть</button></div>
 <p id="pBrowseStatus" role="status"></p><p id="pDetail" hidden></p>
+<button id="pCheckDelete" type="button" hidden aria-describedby="pDeleteStatus">Проверить право на удаление</button>
+<p id="pDeleteStatus" role="status" aria-atomic="true"></p>
+<button id="pReconcile" type="button" hidden>Проверить результат сохранения</button>
+<p id="pReconcileStatus" role="status"></p>
+<div id="pLocationReconcileActions" class="row"></div>
+<p id="pLocationReconcileStatus" role="status"></p>
+<div id="pTimeReconcileActions" class="row"></div>
+<p id="pTimeReconcileStatus" role="status" aria-atomic="true"></p>
+<fieldset id="pSubjectDraft" hidden><legend>Сравнение темы</legend>
+<p id="pSubjectHint" class="hint">Предпросмотр на этом компьютере. Изменения не сохранены в Exchange. «Сравнить» работает локально. Сверка с Exchange не сохраняет изменения. Если доступно сохранение темы, подтвердите его отдельно после обзора.</p>
+<label for="pNewSubject">Новая тема<textarea id="pNewSubject" rows="1" maxlength="255" autocomplete="off" aria-describedby="pSubjectHint pDetailsHint"></textarea></label>
+<div class="row" id="pSubjectActions"></div><p id="pSubjectDiff" role="status"></p></fieldset>
+<fieldset id="pLocationDraft" hidden><legend>Сравнение места</legend>
+<p id="pLocationHint" class="hint">Сверка с Exchange не сохраняет изменения. Если доступно сохранение места, подтвердите его отдельно после обзора. Для очистки отметьте «Очистить место». Сохранение темы не изменит место, если вы выбрали отдельный обзор темы.</p>
+<label for="pNewLocation">Новое место<textarea id="pNewLocation" rows="1" maxlength="255" autocomplete="off" aria-describedby="pLocationHint pDetailsHint"></textarea></label>
+<label class="inline" for="pClearLocation"><input id="pClearLocation" type="checkbox"> Очистить место</label>
+<button id="pCheckLocation" type="button">Сверить место с Exchange</button>
+<div class="row" id="pLocationActions"></div>
+<p id="pLocationDiff" role="status"></p></fieldset>
+<button id="pCheckDetails" type="button" hidden aria-describedby="pDetailsHint">Сверить тему и место вместе</button>
+<p id="pDetailsHint" class="hint" hidden>Измените оба поля или измените тему и отметьте «Очистить место». Сверка и обзор ничего не сохраняют. Если доступен совместный обзор, проверьте ящик и оба изменения, затем подтвердите их одной кнопкой.</p>
+<p id="pDetailsDiff" role="status" aria-atomic="true"></p>
+<fieldset id="pBusyDraft" hidden><legend>Занятость личного события</legend>
+<p class="hint" id="pBusyHint">Сверка и подготовка не меняют событие. Для сохранения проверьте ящик и подтвердите изменение занятости. Чтобы сохранить другие поля, верните исходную занятость.</p>
+<label for="pNewBusy">Новая занятость<select id="pNewBusy" aria-describedby="pBusyHint">
+<option value="Free">Свободно</option><option value="Tentative">Под вопросом</option><option value="Busy">Занято</option><option value="OOF">Нет на месте</option>
+</select></label>
+<button id="pCheckBusy" type="button" aria-describedby="pBusyHint">Сверить занятость с Exchange</button>
+<p id="pBusyDiff" role="status" aria-atomic="true"></p></fieldset>
+<fieldset id="pReminderDraft" hidden><legend>Напоминание о личном событии</legend>
+<p id="pEditReminderHint" class="hint">Укажите от 0 до 20100 минут. 0 — в момент начала. Сверка и обзор ничего не сохраняют. Проверьте ящик и изменение, затем нажмите «Сохранить напоминание». Чтобы сохранить другие поля, верните исходное напоминание.</p>
+<label for="pReminderMode">Режим напоминания<select id="pReminderMode" aria-describedby="pEditReminderHint"><option value="off">Выключено</option><option value="on">Включено</option></select></label>
+<label for="pReminderMinutes">Минут до начала<input id="pReminderMinutes" type="number" min="0" max="20100" step="1" aria-describedby="pEditReminderHint" disabled></label>
+<button id="pCheckReminder" type="button" aria-describedby="pEditReminderHint">Сверить напоминание с Exchange</button>
+<p id="pReminderDiff" role="status" aria-atomic="true"></p></fieldset>
+<fieldset id="pSensitivityDraft" hidden><legend>Конфиденциальность личного события</legend>
+<p id="pEditSensitivityHint" class="hint">Сверка и обзор ничего не сохраняют. Проверьте ящик и изменение, затем нажмите «Сохранить конфиденциальность». Это не меняет права доступа. Чтобы сохранить другие поля, верните исходный уровень конфиденциальности.</p>
+<label for="pEditSensitivity">Новый уровень конфиденциальности<select id="pEditSensitivity" aria-describedby="pEditSensitivityHint">
+<option value="Normal">Обычный</option><option value="Personal">Личный</option><option value="Private">Частный</option><option value="Confidential">Конфиденциальный</option>
+</select></label>
+<button id="pCheckSensitivity" type="button" aria-describedby="pEditSensitivityHint">Сверить конфиденциальность с Exchange</button>
+<p id="pSensitivityDiff" role="status" aria-atomic="true"></p></fieldset>
+<fieldset id="pCategoriesDraft" hidden><legend>Категории личного события</legend>
+<p id="pEditCategoriesHint" class="hint">По одному названию на строку, без пробелов по краям. Не более 20 названий без повторов. Длина названия — до 255 символов (эмодзи могут занимать больше одного). Запятые и точки с запятой входят в название. Пустое поле означает очистку всех категорий. Сверка и обзор ничего не сохраняют. Проверьте ящик и список, затем нажмите «Сохранить категории». Чтобы изменить другое поле, верните исходный список.</p>
+<label for="pEditCategories">Новые категории<textarea id="pEditCategories" rows="4" autocomplete="off" spellcheck="false" aria-describedby="pEditCategoriesHint"></textarea></label>
+<button id="pCheckCategories" type="button" aria-describedby="pEditCategoriesHint">Сверить категории с Exchange</button>
+<p id="pCategoriesDiff" role="status" aria-atomic="true" style="white-space:pre-wrap"></p></fieldset>
+<fieldset id="pTimeDraft" hidden><legend>Время события</legend>
+<p id="pTimeHint" class="hint"></p>
+<div class="row"><label for="pNewStart">Новое начало<input id="pNewStart" type="datetime-local" aria-describedby="pTimeHint"></label>
+<label for="pNewEnd">Новое окончание<input id="pNewEnd" type="datetime-local" aria-describedby="pTimeHint"></label></div>
+<button id="pCheckTime" type="button" aria-describedby="pTimeHint">Сверить время с Exchange</button>
+<div class="row" id="pTimeActions"></div>
+<p id="pTimeDiff" role="status" aria-atomic="true"></p></fieldset>
 </section>
 <form id="personalForm" hidden novalidate><h2>Новое личное событие</h2><p id="pNoInvites" role="note">Личное событие не рассылает приглашений: участников нет.</p><label for="pSubject">Тема<input id="pSubject" required maxlength="255"></label><div role="group" aria-label="Дата и время личного события"><div class="row"><label for="pStart"><span id="pStartLabel">Начало</span><input id="pStart" type="datetime-local" required></label><label for="pEnd"><span id="pEndLabel">Окончание</span><input id="pEnd" type="datetime-local" required></label></div><label class="inline" for="pAllDay"><input id="pAllDay" type="checkbox"> Весь день (даты без времени)</label><p id="pAllDayHint" hidden>Укажите даты без времени. Дата окончания не входит в событие.</p></div>
 <fieldset id="pRecurrenceBlock" aria-describedby="pRecMessage"><legend>Повтор личного события</legend>
@@ -74,6 +128,22 @@
 <p id="pAttachHint" class="hint">До 20 файлов, до 50 МиБ на файл и до 100 МиБ всего. Файл с тем же именем заменяет предыдущий. При смене ящика или вкладки вложения не сохраняются.</p>
 <button type="button" aria-label="Выбрать файлы для личного события" aria-describedby="pAttachHint">Выбрать файлы</button><input id="pAttachPick" type="file" multiple hidden aria-label="Файлы для вложения в личное событие" aria-describedby="pAttachHint">
 <p id="pAttachStatus" role="status" aria-live="polite" aria-atomic="true"></p><ul id="pAttachList" role="list" aria-label="Выбранные файлы"></ul></fieldset>
+<section id="pRecovery" hidden aria-labelledby="pRecoveryTitle">
+<h2 id="pRecoveryTitle">Неподтверждённые перемещения в «Удалённые»</h2>
+<p id="pRecoveryHint" class="hint">Список доступен без кэша. Сверка проверяет исходное событие в Exchange и не повторяет перенос.</p>
+<div class="row"><button id="pPendingList" type="button">Показать неподтверждённые перемещения</button>
+<label for="pPendingChoice">Время попытки (местное)<select id="pPendingChoice" aria-describedby="pRecoveryHint" disabled></select></label>
+<button id="pPendingCheck" type="button">Сверить без повтора</button>
+<button id="pPendingClear" type="button">Очистить список на экране</button></div>
+<p id="pPendingStatus" role="status" aria-live="polite" aria-atomic="true"></p></section>
+<section id="pEditRecovery" hidden aria-labelledby="pEditRecoveryTitle">
+<h2 id="pEditRecoveryTitle">Неподтверждённые изменения личных событий</h2>
+<p id="pEditRecoveryHint" class="hint">Выберите попытку по полю и местному времени. Сверка только читает данные из Exchange и не повторяет изменение.</p>
+<div class="row"><button id="pEditPendingList" type="button">Показать неподтверждённые изменения</button>
+<label for="pEditPendingChoice">Поле и время попытки (местное)<select id="pEditPendingChoice" aria-describedby="pEditRecoveryHint" disabled></select></label>
+<button id="pEditPendingCheck" type="button">Сверить изменение без повтора</button>
+<button id="pEditPendingClear" type="button">Очистить список изменений на экране</button></div>
+<p id="pEditPendingStatus" role="status" aria-live="polite" aria-atomic="true"></p></section>
 <button type="submit" id="pPreview" aria-describedby="pNoInvites">Проверить событие</button><p id="pMessage" role="status" aria-live="polite"></p></form>
 <section id="orgPanel" hidden><h2>Мои встречи: управление и ответы участников</h2><p id="orgListHint">В списке — ваши отправленные встречи и серии. Серия открывается для просмотра, а её тему и место можно изменить в блоке ниже, только если клиент разрешает изменения. Изменить или отменить один экземпляр серии можно в блоке ниже, только если клиент разрешает изменения. В режиме «только чтение» доступен лишь просмотр. Просмотр ничего не рассылает.</p><div class="row"><label for="orgEvent">Встреча организатора<select id="orgEvent" aria-describedby="orgListHint"></select></label><button id="orgLoad" type="button" aria-describedby="orgWarning">Открыть встречу</button><button id="orgRefresh" type="button" aria-label="Обновить список встреч организатора">Обновить список</button></div><div id="orgPending"></div><div id="orgDetail" hidden><p id="orgAbout"></p><table id="orgRoster"><caption>Ответы участников по данным Exchange</caption><thead><tr><th>Участник</th><th>Роль</th><th>Ответ</th><th>Когда ответил</th></tr></thead><tbody></tbody></table><p id="orgWarning" role="status"></p><div id="orgEdit" hidden><h3>Изменить встречу</h3><label for="orgSubject">Тема<input id="orgSubject" maxlength="255"></label><div class="row"><label for="orgStart">Начало<input id="orgStart" type="datetime-local"></label><label for="orgEnd">Окончание<input id="orgEnd" type="datetime-local"></label></div><label for="orgLocation">Место<input id="orgLocation" maxlength="255"></label><details id="rosterPanel"><summary>Изменить состав участников и переговорные</summary><fieldset aria-describedby="rosterHint"><legend>Состав и роли адресатов</legend><p id="rosterHint">Это черновик. Таблица ответов выше показывает сохранённый состав. Адрес переговорной и текст поля «Место» меняются независимо.</p><ul id="rosterMembers" aria-label="Черновик состава"></ul><label for="rosterEmail">Добавить по почтовому адресу<input id="rosterEmail" type="email" autocomplete="off" placeholder="коллега или переговорная"></label><div class="row"><label for="rosterRole">Тип адресата<select id="rosterRole"><option value="required">Обязательный</option><option value="optional">Необязательный</option><option value="resources">Ресурс / переговорная</option></select></label><button id="rosterAdd" type="button">Добавить адрес в черновик</button></div><div id="orgAddressHost"></div><button id="rosterUseRoom" type="button" hidden>Указать выбранную переговорную в поле «Место»</button> <button id="rosterReset" type="button">Вернуть сохранённый состав</button><p id="rosterStatus" role="status"></p><label id="rosterAudienceOption" class="inline" hidden for="rosterNotifyAll"><input id="rosterNotifyAll" type="checkbox"> Уведомить всех участников, даже если изменился только состав</label></fieldset></details><div id="orgPlannerHost"></div><div id="rosterTimeGate" hidden><p id="rosterTimeHint">Ранее выбранное время больше не проверено. Проверьте занятость заново либо явно оставьте время без проверки.</p><button id="rosterManualTime" type="button" aria-label="Оставить время без проверки занятости при изменении встречи" aria-describedby="rosterTimeHint">Оставить время без проверки занятости</button></div><button id="orgChange" type="button">Проверить изменения</button></div><details id="orgCancelBox"><summary>Отменить встречу для всех</summary><p id="orgCancelHint">Exchange уведомит всех текущих участников и ресурсы. Это не просто удаление встречи с вашего экрана.</p><label for="orgReason">Причина отмены (необязательно)<textarea id="orgReason" maxlength="4000" rows="2" aria-describedby="orgCancelHint"></textarea></label><button id="orgCancel" type="button" aria-label="Проверить отмену встречи для всех">Проверить отмену</button></details><details id="occBox"><summary>Серия: изменить или отменить один экземпляр</summary><p id="occScopeNote" role="note" hidden>изменение и отмена доступны только для выбранного экземпляра; «этот и <em>последующие</em>» и вся серия в этой версии не изменяются.</p><p id="occHint">Серия целиком не изменяется: действие затрагивает только выбранный экземпляр. Выберите встречу серии в списке выше и укажите исходную дату экземпляра в часовом поясе серии.</p><fieldset aria-describedby="occHint"><legend>Дата и время экземпляра серии</legend><div class="row"><label for="occDate">Исходная дата экземпляра<input id="occDate" type="date" aria-describedby="occHint"></label><label for="occStart">Новое начало<input id="occStart" type="datetime-local"></label><label for="occEnd">Новое окончание<input id="occEnd" type="datetime-local"></label></div></fieldset><label for="occAudience">Кому сообщать<select id="occAudience"><option value="">Выберите явно</option><option value="SendToNone">Никому, без писем</option><option value="SendToAllAndSaveCopy">Всем участникам серии</option></select></label><div class="row"><button id="occPreview" type="button">Проверить изменение одного экземпляра серии</button><button id="occCancelPreview" type="button">Проверить отмену одного экземпляра серии</button></div><p id="occMessage" role="status" aria-live="polite"></p></details></div>
 <section id="orgMasterEdit" aria-labelledby="orgMasterTitle" hidden>

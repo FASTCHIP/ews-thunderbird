@@ -15,7 +15,7 @@ async function preview(view){
   if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',hidden:true,replaceChildren(){}});
   return nodes.get(id);
  };
- const ctx=vm.createContext({document:{getElementById:$,querySelectorAll:()=>[]},location:{hash:''},
+ const ctx=vm.createContext({document:{getElementById:$,createElement:tag=>({tag,setAttribute(){}}),querySelectorAll:()=>[]},location:{hash:''},
   browser:{ewsReader:{inspect:async()=>({calendars:[]}),meetConfirm:async(...args)=>{confirmCalls.push(args);}}},
   RosterUI:{bind(){}},PlannerUI:{bind(){},clearResults(){}},OrganizerUI:{bind(){},reset(){},isAction:()=>false}});
  vm.runInContext(source,ctx,{filename:'xpi/meetings.js'});

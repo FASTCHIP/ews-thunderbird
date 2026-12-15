@@ -221,7 +221,7 @@ test('Просмотр вне формы, явный выбор, только ч
  const {e,calls,list,select,open}=await page(t,'Только чтение');
  const block=html.match(/<section id="pBrowse"[\s\S]*?<\/section>/)[0];
  assert.ok(html.replace(/<form\b[\s\S]*?<\/form>/g,'').includes(block));
- assert.equal(block.match(/<button[^>]*type="button"/g).length,2);assert.match(block,/for="pCandidate"/);assert.match(block,/role="status"/);
+ assert.deepEqual([...block.matchAll(/<button id="([^"]+)" type="button"/g)].map(m=>m[1]),['pList','pOpen','pCheckDelete','pReconcile','pCheckLocation','pCheckDetails','pCheckBusy','pCheckReminder','pCheckSensitivity','pCheckCategories','pCheckTime']);assert.equal(block.match(/<button\b/g).length,11);assert.match(block,/for="pCandidate"/);assert.match(block,/role="status"/);
  e.pSubject.value='Черновик';const before=e.pStart.value;
  e.pAttachPick.files=[{name:'a.txt',size:1}];await e.pAttachPick.onchange();
  await list();assert.equal(e.pOpen.disabled,true);assert.equal(e.pCandidate.value,'');
@@ -458,7 +458,7 @@ test('Кнопка → Experiment → контроллер → SOAP: тольк�
  let bodyType,description,itemStart=start,itemEnd=end,attachments=[],timedZones=[];
  let dayStart='2024-03-10T05:00:00Z',dayEnd='2024-03-12T04:00:00+00:00';
  const parser={parseFromString(op){
-  const id=T('ItemId',[],{Id:'one',ChangeKey:'v'});
+  const id=T('ItemId',[],{Id:'one',ChangeKey:itemVersion});
   const data=op==='GetFolder'?M('Folders',[T('CalendarFolder',[T('FolderId',[],{Id:'cal'})])]):
    op==='FindItem'?M('RootFolder',[T('Items',[T('CalendarItem',[id])])],{IncludesLastItemInRange:'true',TotalItemsInView:'1'}):M('Items',[T('CalendarItem',[
    id,T('ParentFolderId',[],{Id:'cal'}),T('CalendarItemType','Single'),T('IsMeeting',meeting),T('IsRecurring','false'),
@@ -471,8 +471,9 @@ test('Кнопка → Experiment → контроллер → SOAP: тольк�
   const msg=M(op+'ResponseMessage',[M('ResponseCode','NoError'),data],{ResponseClass:'Success'});
   return {documentElement:S('Envelope',[S('Body',[M(op+'Response',[M('ResponseMessages',[msg])])])])};
  }};
- let auth=0;
+ let auth=0,itemVersion='v';
  const meet=new OccurrenceController({binding:k=>k===b.key?b:null,offline:()=>false,ownerStillMatches:()=>true,credentials:async()=>{auth++;return {};},parser:()=>parser,
+  hash:value=>require('node:crypto').createHash('sha256').update(value).digest('hex'),
   call(_b,_auth,op,body){trace.push([op,body.includes(email)]);assert.ok(body.includes(`<m:${op}>`));if(op==='GetItem'){getItem=body;assert.match(body,/<t:ItemId Id="one"\/>/);}return op;}});
  const reader=Object.assign(new env.ewsReader(),{ensure:async()=>{},meet}).getAPI({}).ewsReader;
  api.personalList=reader.personalList;api.personalInspect=reader.personalInspect;
@@ -509,6 +510,54 @@ test('Кнопка → Experiment → контроллер → SOAP: тольк�
   }finally{bodyType=undefined;}
  }
  assert.deepEqual(trace.splice(0),expected);
+ await t.test('Сверить с Exchange: повторное чтение, отказ при изменении версии в кэше и на сервере',async()=>{
+  api.personalSubjectPreview=reader.personalSubjectPreview;
+  const check=e.pSubjectActions.children.find(button=>button.textContent==='Сверить с Exchange');
+  assert.ok(check&&!check.disabled&&!e.pSubjectDraft.hidden);
+  e.pNewSubject.value=' Новая тема ';e.pNewSubject.oninput();
+  const firstRequest=getItem;
+  try{
+   for(const version of ['v','v2']){
+    b.rows[0].ck=itemVersion=version;
+    await check.onclick();
+    assert.deepEqual(trace.splice(0),expected);assert.equal(getItem,firstRequest);
+    assert.equal(meet.previews.size,0);assert.ok(e.review.hidden&&e.pPreview.disabled);
+    if(version==='v')assert.equal(e.pSubjectDiff.textContent,'До: Проверено → После: Новая тема. Сверено с Exchange. Изменения НЕ сохранены.');
+    else assert.equal(e.pSubjectDiff.textContent,'Не удалось сверить тему. Откройте событие заново.');
+   }
+  }finally{b.rows[0].ck=itemVersion='v';}
+ });
+ await t.test('Внутренняя проверка темы: обычная карточка → строгие SOAP-чтения, без выдачи права',async()=>{
+  assert.equal('personalSubjectCheck' in reader,false);
+  const {revision}=await reader.personalInspect('a','one');
+  assert.match(revision,/^[0-9a-f]{64}$/);assert.deepEqual(trace.splice(0),expected);
+  const initial=getItem,baseParser=parser.parseFromString,baseCall=meet.h.call;
+  const bodies=[];let denied,flag;
+  meet.h.call=(...args)=>{bodies.push(args[3]);return baseCall(...args);};
+  parser.parseFromString=op=>{
+   const doc=baseParser(op);
+   const [body]=doc.documentElement.children,[response]=body.children,[messages]=response.children;
+   const [message]=messages.children,[,box]=message.children,[row]=box.children;
+   if(op==='GetFolder')row.children.push(T('FolderClass','IPF.Appointment'));
+   else row.children.find(x=>x.localName==='Organizer').children[0].children.push(T('RoutingType','SMTP'));
+   row.children.push(T('EffectiveRights',['Read','Modify'].map(name=>T(name,bodies.length===denied&&flag===name?'false':'true'))));
+   return doc;
+  };
+  try{
+   for(const at of [0,1,2,3])for(const name of ['Read','Modify']){
+    denied=at;flag=name;bodies.length=0;
+    const result=meet.personalSubjectCheck('a','one','Проверено',' Тема ',revision);
+    if(at)await assert.rejects(result,{code:'InvalidResponse'});
+    else assert.deepEqual(structuredClone(await result),{owner:email,before:'Проверено',after:'Тема'});
+    assert.deepEqual(trace.splice(0),expected.slice(0,at||3));
+    for(const [i,xml] of bodies.entries()){
+     assert.equal(xml.split(`FieldURI="${i===2?'item':'folder'}:EffectiveRights"`).length,2);
+     assert.doesNotMatch(xml,/UpdateItem|CreateItem|DeleteItem|Тема|item:Body|item:Attachments/);
+    }
+    assert.equal(meet.previews.size,0);assert.equal(meet.journalQueues.size,0);assert.equal(meet.locks.size,0);
+   }
+  }finally{parser.parseFromString=baseParser;meet.h.call=baseCall;getItem=initial;}
+ });
  await t.test('GetItem запрашивает категории и напоминание',()=>{
   const fields=Array.from(getItem.matchAll(/<t:FieldURI\s+FieldURI="item:([^"]+)"/g),m=>m[1]);
   for(const name of ['Categories','ReminderIsSet','ReminderMinutesBeforeStart'])assert.ok(fields.includes(name),name);

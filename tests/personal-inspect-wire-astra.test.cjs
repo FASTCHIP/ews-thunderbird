@@ -98,9 +98,9 @@ test('Пояса: независимые границы, неизвестные 
   }
   verify([{...s,textContent:'x'},e],{endTz});
 });
-test('Пояса: проверка структуры и правила для целого дня не меняются',()=>{
+test('Пояса: явный запрос возвращает обе зоны целого дня, структура проверяется',()=>{
   const z=zone('UTC'),fields=[...day(),z,zone('UTC','End')];
-  a.deepEqual(zoned(fields),read(fields));
+  a.deepEqual({...zoned(fields)},{...read(fields),startTz:'UTC',endTz:'UTC'});
   for(const extra of [[z,z],[nil(z)],[{...z,namespaceURI:m}],[{...z,children:[node('Value')]}]])
     a.throws(()=>zoned([...base,...extra]),{code:'InvalidResponse'});
   for(const extra of [[],[zone('Unknown/Invalid')],[z,zone('Asia/Tokyo','End')]])

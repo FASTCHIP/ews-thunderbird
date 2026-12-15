@@ -271,10 +271,10 @@ check('masterConfirm: валидация, результат, локализац
 },[
   [`master: ${token}`,'api',"const error=new ExtensionUtils.ExtensionError(known?msg[code]:'Не удалось выполнить операцию EWS: неизвестная ошибка');",
     'const error=new ExtensionUtils.ExtensionError(known?msg[code]:code);'],
-  ['без логирования: undefined','api',"catch(e){if(!masterConfirm){if(typeof e.code!=='string')",
-    "catch(e){if(!masterConfirm||e.code===undefined){if(typeof e.code!=='string')"],
-  ['master: без backoff','api',"catch(e){if(!masterConfirm){if(typeof e.code!=='string')",
-    "catch(e){if(!masterConfirm||e.code==='HTTP503'){if(typeof e.code!=='string')"]
+  ['без логирования: undefined','api',"catch(e){if(!masterConfirm&&!personalConfirm)",
+    "catch(e){if(!masterConfirm&&!personalConfirm||e.code===undefined)"],
+  ['master: без backoff','api',"catch(e){if(!masterConfirm&&!personalConfirm)",
+    "catch(e){if(!masterConfirm&&!personalConfirm||e.code==='HTTP503')"]
 ]);
 
 const allDayEntry="AllDayUnsupported:'Изменение экземпляра встречи на весь день недоступно. Отмена этого экземпляра по-прежнему возможна.',\n      ";
@@ -282,13 +282,13 @@ check('Байтовые снимки: карта сообщений и оста�
   const source=changes.api??api;
   if(!changes.api)assert.deepEqual(Buffer.from(source,'utf8'),readFileSync('xpi/api.js'),'api.js без потерь декодируется как UTF-8');
   const first=source.indexOf('    const msg={'+allDayEntry);
-  const last=source.indexOf('\n    if(masterConfirm){',first);
+  const last=source.indexOf('\n    if(masterConfirm||personalEdit){',first);
   assert.ok(first>=0&&last>first,'границы карты meetCall');
   const mapSource=source.slice(first,last);
   assert.equal(sha(mapSource),'4364e429180755db056c4f8b8dc3d08844786559d00ef1e3491d2808488819f0','UTF-8 карты meetCall');
   const rest=swap(swap(source,'const msg={'+allDayEntry,'const msg={'),`ProposeAllDay:'${dayMessage}',`,'');
   const reviewed=read('tests/qa-grid184-review.test.cjs');
-  const digest='72357b54c0d7b0bdf216ae73e831e186daf9e291cbc23b19b8f9992dc9d32fab';
+  const digest='b5c97a01df7d017efe0e49095d24679f60855771bf31f4e92f9590d07e9f0f8c';
   assert.ok(reviewed.includes(`'${digest}','байты api.js без ProposeAllDay и AllDayUnsupported'`));
   assert.equal(sha(rest),digest,'снимок остатка grid184');
   const h=setup(changes);

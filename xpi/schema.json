@@ -319,6 +319,1172 @@
         ]
       },
       {
+        "name": "personalSubjectPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSubjectStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSubjectConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSubjectDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSubjectReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalLocationPreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalLocationStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalLocationConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalLocationDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalLocationReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalTimePreview",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newStart",
+            "type": "string"
+          },
+          {
+            "name": "newEnd",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalTimeStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newStart",
+            "type": "string"
+          },
+          {
+            "name": "newEnd",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalTimeConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalTimeDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalTimeReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDeleteCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDeleteStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDeleteConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDeleteDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDeletePending",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDeleteReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDaysCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newFirst",
+            "type": "string"
+          },
+          {
+            "name": "newLast",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDaysStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newFirst",
+            "type": "string"
+          },
+          {
+            "name": "newLast",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDaysConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDaysDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDaysReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalEditPending",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalBusyCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedBusy",
+            "type": "string"
+          },
+          {
+            "name": "newBusy",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalBusyStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedBusy",
+            "type": "string"
+          },
+          {
+            "name": "newBusy",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalBusyConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalBusyDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalBusyReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalReminderCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedReminder",
+            "type": "string"
+          },
+          {
+            "name": "newReminder",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalReminderStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedReminder",
+            "type": "string"
+          },
+          {
+            "name": "newReminder",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalReminderConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalReminderDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalReminderReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSensitivityCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSensitivity",
+            "type": "string"
+          },
+          {
+            "name": "newSensitivity",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSensitivityStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSensitivity",
+            "type": "string"
+          },
+          {
+            "name": "newSensitivity",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSensitivityConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSensitivityDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSensitivityReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalCategoriesCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedCategories",
+            "type": "string"
+          },
+          {
+            "name": "newCategories",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalCategoriesStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedCategories",
+            "type": "string"
+          },
+          {
+            "name": "newCategories",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalCategoriesConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalCategoriesDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalCategoriesReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDetailsCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDetailsStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDetailsConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDetailsDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDetailsReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDescriptionCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedDescription",
+            "type": "string"
+          },
+          {
+            "name": "newDescription",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDescriptionStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedDescription",
+            "type": "string"
+          },
+          {
+            "name": "newDescription",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalDescriptionDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalScheduleCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "newStart",
+            "type": "string"
+          },
+          {
+            "name": "newEnd",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalScheduleStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "newStart",
+            "type": "string"
+          },
+          {
+            "name": "newEnd",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalScheduleDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
         "name": "personalCreate",
         "type": "function",
         "async": true,

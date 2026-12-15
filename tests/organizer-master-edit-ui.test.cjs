@@ -72,7 +72,7 @@ function harness({card=series,warning='',preview,methods:extra={}}={}){
  };}});
  const ctx=vm.createContext({$,document,api,RosterUI:{clear(){},start(){}},PlannerUI:{setEdit(){},clearResults(){}},
   work:async fn=>{try{await fn();}catch(e){$('status').textContent=e.message;}},timedInvitationRange:()=>'',formatLocal:()=>'',
-  bound:key+'|manage',epoch:1,busy:false,pending:null,pendingSwitch:null,personalBrowser:null,
+  bound:key+'|manage',epoch:1,busy:false,pending:null,pendingSwitch:null,personalBrowser:null,personalRecovery:null,
   tab:()=>$('orgPanel').hidden?'reply':'manage',ownerKey:()=>$('owner').value,tell:text=>{$('status').textContent=text;},attachmentSwitchWarning:()=>'',
   switchMark:0,hasCalendars:true,drafts:new Map(),fromMessage:false,loadList(){},
   meetingAttachments:{leave(){}},personalAttachments:{leave(){}},

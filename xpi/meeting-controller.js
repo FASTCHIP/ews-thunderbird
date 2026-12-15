@@ -1,6 +1,8 @@
 /* Privileged orchestration is injected by api.js; this module has no network of its own. */
 var MeetingController = class {
-  constructor(host){this.h=host;this.W=MeetingWire;this.previews=new Map();this.locks=new Map();this.journalQueues=new Map();}
+  constructor(host){this.h=host;this.W=MeetingWire;this.previews=new Map();this.locks=new Map();this.journalQueues=new Map();
+    this.personalEdits=new Map();this.activePersonalEdits=new Set();this.personalEditSeq=0n;
+    this.personalBindingIds=new WeakMap();this.personalBindingSeq=0;}
   fail(code){throw new Ews.Fault(code);}
   mailbox(key,expected){const b=this.h.binding(key);if(b&&expected!==undefined&&b!==expected)this.fail('PreviewExpired');if(!b||b.dead||!b.ready||b.c.getProperty('disabled')||this.h.offline())this.fail('Unavailable');if(!this.h.ownerStillMatches(b))this.fail('IdentityChanged');if(b.backoff>Date.now())this.fail('ServerBusy');return b;}
   async io(key,expected,forPreview=false,beforeAuth){const b=this.mailbox(key,expected);
@@ -13,8 +15,12 @@ var MeetingController = class {
     const call=(op,body)=>this.h.call(b,auth,op,body);
     return {b,bindingGen,parser:this.h.parser(),checkPreview,checkCurrent,call,read:(op,body,check)=>{(check||checkCurrent)();return call(op,body);}};}
   previewIO(key){return this.io(key,undefined,true);}
-  async owned(ctx,folder='calendar'){const {read,parser,b}=ctx,W=this.W;
-    const id=async owner=>W.parseFolder(parser,await read('GetFolder',W.folderRequest(folder,owner)),folder);
+  async owned(ctx,folder='calendar',strictPersonal=false){const {read,parser,b}=ctx,W=this.W;
+    const id=async owner=>{
+      if(!strictPersonal)return W.parseFolder(parser,await read('GetFolder',W.folderRequest(folder,owner)),folder);
+      const xml=await read('GetFolder',W.personalModifyFolderRequest(owner));
+      return strictPersonal==='delete'?W.personalDeleteFolder(parser,xml):W.personalModifyFolder(parser,xml);
+    };
     const primary=await id(''),selected=await id(b.email);if(primary!==selected)this.fail('WrongPrincipal');return primary;}
   async detail(ctx,id,kind,checkAllDay){const W=this.W;const d=W.details(ctx.parser,await ctx.read('GetItem',W.detailsRequest(id,kind,checkAllDay)),kind,checkAllDay);if(d.id!==id)this.fail('InvalidResponse');return d;}
   async attachment(key,itemId,attachmentId){const ctx=await this.io(key),W=this.W;
@@ -71,7 +77,12 @@ var MeetingController = class {
     const {bindingGen,...intent}=p;
     if(Object.hasOwn(p,'bindingGen')&&p.binding?.gen!==bindingGen)this.fail('PreviewExpired');
     const now=Date.now();for(const [id,x] of this.previews)if(x.expires<=now)this.previews.delete(id);if(this.previews.size>=100)this.fail('TooManyPreviews');const token=this.h.uuid();this.previews.set(token,{...intent,expires:now+5*60*1000});return {...view,token};}
-  revokePreviews(key){let count=0;for(const [token,p] of this.previews)if(p.key===key){this.previews.delete(token);count++;}return count;}
+  revokePreviews(key){let count=0;
+    for(const map of [this.previews,this.personalEdits]){
+      for(const [token,p] of map)if(p.key===key){map.delete(token);count++;}
+    }
+    for(const p of this.activePersonalEdits)if(p.key===key)p.revoked=true;
+    return count;}
   async directory(key,raw,source){if(source!==undefined&&source!=='directory'&&source!=='contacts')this.fail('DirectoryScope');
     const q=PlannerWire.query(raw),ctx=await this.io(key);await this.owned(ctx);
     const xml=await ctx.read('ResolveNames',PlannerWire.resolveRequest(q,source));
@@ -125,10 +136,11 @@ var MeetingController = class {
     if(b.key!==key||!b.email||Ews.mail(b.email)!==b.email)this.fail('IdentityChanged');
     if(b.clearing)this.fail('PreviewExpired');
     return b;}
+  #personalDay(v){return typeof v==='string'&&/^(?!0000)\d{4}-\d\d-\d\d$/.test(v)&&
+    Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;}
   personalCandidates(b,target){
     const ref=v=>typeof v==='string'&&v.length>0&&v.length<=4096&&!/[\s\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(v);
-    const civil=v=>typeof v==='string'&&/^(?!0000)\d{4}-\d\d-\d\d$/.test(v)&&
-      Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+    const civil=this.#personalDay;
     const timed=v=>typeof v==='string'&&civil(v.slice(0,10))&&
       /^T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(v.slice(10));
     // Учитываем совпадения Id до фильтрации: вторая строка может не пройти отбор.
@@ -180,8 +192,8 @@ var MeetingController = class {
       Ews.coveredRange(coverage,from,to))state='complete';
     return {from,to,last,state,stale};
   }
-  async personalInspect(key,id){
-    const b=this.personalMailbox(key),{email:owner,gen}=b,W=this.W;
+  personalSelection(key,id){
+    const b=this.personalMailbox(key),{email:owner,gen}=b;
     const [row]=this.personalCandidates(b,id);
     if(!row||row.id!==id)this.fail('RequestMissing');
     const {ck,dateOnly,a:from,b:to,startTz}=row;
@@ -192,24 +204,812 @@ var MeetingController = class {
       if(this.personalCandidates(b,id)[0]!==row||row.ck!==ck||row.dateOnly!==dateOnly||
         row.a!==from||row.b!==to||row.startTz!==startTz)this.fail('Stale');
     };
+    return {b,owner,ck,dateOnly,from,to,startTz,check};
+  }
+  validPersonalRevision(value){return typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);}
+  async personalSubjectReserve(b,id,ck,after,check){
+    return this.personalSubjectLock(b,id,check,{ck,after});
+  }
+  async personalSubjectUnlocked(b,id,check){
+    return this.personalSubjectLock(b,id,check);
+  }
+  async personalSubjectLock(b,id,check,change){
+    const hash=b?.hash;
+    const ref=v=>typeof v==='string'&&v.length>0&&v.length<=4096&&!/[\s\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(v);
+    if(!this.validPersonalRevision(hash)||typeof check!=='function')this.fail('InvalidDraft');
+    if(!ref(id)||change&&!ref(change.ck))this.fail('InvalidId');
+    const after=change?.after;
+    const operation=this.#personalConfirmations.get(check),personalOp=operation?.field??'subject';
+    if(change&&personalOp==='categories')this.#parsePersonalCategories(after);
+    else if(change&&personalOp==='details')this.#checkDetailsTarget(after);
+    else if(change&&(typeof after!=='string'||(!after&&personalOp!=='location')||after.length>255||after!==after.trim()||
+       /[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]/u.test(after)))this.fail('InvalidDraft');
+    const sync=value=>{
+      if(typeof value?.then==='function'){
+        Promise.resolve(value).catch(()=>{});
+        this.fail('InvalidDraft');
+      }
+      return value;
+    };
+    const guard=()=>{
+      if(sync(check())===false)this.fail('Stale');
+      if(b.hash!==hash)this.fail('IdentityChanged');
+    };
+    const digest=value=>{
+      let result;
+      try{result=sync(this.h.hash(value));}catch{this.fail('JournalInvalid');}
+      if(!this.validPersonalRevision(result))this.fail('JournalInvalid');
+      return result;
+    };
+    guard();
+    const alias=digest(JSON.stringify(['personal-edit-lock-v1',hash,id]));
+    const target=change&&digest(after);
+    // journal() удаляет старые квитанции до проверки ключа; здесь нужен полный снимок.
+    await this.withJournalQueue(hash,async()=>{
+      guard();
+      const entries=await this.h.readJournal(b);
+      guard();
+      if(Object.prototype.hasOwnProperty.call(entries,alias))this.fail('Uncertain');
+      if(!change)return;
+      if(Object.keys(entries).length>=4096)this.fail('JournalFull');
+      const entry={state:'pending',at:Date.now(),personalOp,item:id,ck:change.ck,target};
+      if(operation)Object.assign(operation,{alias,pending:{...entry}});
+      guard();
+      await this.h.saveJournal(b,{...entries,[alias]:entry});
+      guard();
+    });
+    guard();
+  }
+  async personalSubjectPreview(key,id,expectedSubject,newSubject,revision){
+    return this.comparePersonalSubject(key,id,expectedSubject,newSubject,revision,false);
+  }
+  async personalLocationPreview(key,id,expectedLocation,newLocation,revision){
+    if(arguments.length!==5)this.fail('InvalidDraft');
+    return this.#comparePersonalEdit('location',key,id,expectedLocation,newLocation,revision,false);
+  }
+  personalEditAllowed(){
+    try{
+      const restricted=writeRestricted();
+      if(restricted===false)return;
+      if(typeof restricted?.then==='function')Promise.resolve(restricted).catch(()=>{});
+    }catch{/* Без явного разрешения запись запрещена. */}
+    this.fail('BETA_READONLY');
+  }
+  async personalSubjectStage(key,id,expectedSubject,newSubject,revision){
+    return this.#stagePersonalEdit('subject',key,id,expectedSubject,newSubject,revision);
+  }
+  async personalLocationStage(key,id,expectedLocation,newLocation,revision){
+    if(arguments.length!==5)this.fail('InvalidDraft');
+    return this.#stagePersonalEdit('location',key,id,expectedLocation,newLocation,revision);
+  }
+  async personalReminderStage(key,id,expectedReminder,newReminder,revision){
+    this.#personalReminderDraft(...arguments);
+    return this.#stagePersonalEdit('reminder',key,id,expectedReminder,newReminder,revision);
+  }
+  #stagePersonalEdit(field,key,id,expected,value,revision){
+    this.personalEditAllowed();
+    if(field==='location')this.#personalDraft(field,key,id,expected,value,revision);
+    const selection=this.personalSelection(key,id);
+    return this.#verifyPersonalEdit({field,key,id,expected,value,revision,selection,hash:selection.b.hash},true);
+  }
+  personalSubjectDiscard(token){return this.#discardPersonalEdit(token,'subject');}
+  personalLocationDiscard(token){return this.#discardPersonalEdit(token,'location');}
+  personalReminderDiscard(token){return this.#discardPersonalEdit(token,'reminder');}
+  personalBusyDiscard(token){return this.#discardPersonalEdit(token,'busy');}
+  personalSensitivityDiscard(token){return this.#discardPersonalEdit(token,'sensitivity');}
+  personalCategoriesDiscard(token){return this.#discardPersonalEdit(token,'categories');}
+  personalTimeDiscard(token){return this.#discardPersonalEdit(token,'time');}
+  personalDeleteDiscard(token){return this.#discardPersonalEdit(token,'delete');}
+  #discardPersonalEdit(token,field){
+    if(typeof token!=='string'||!token||/[\s\x00-\x1f\x7f-\x9f]/u.test(token))return false;
+    if(this.personalEdits.get(token)?.field!==field)return false;
+    return this.personalEdits.delete(token);
+  }
+  #consumePersonalEdit(token){
+    const p=this.personalEdits.get(token);
+    this.personalEdits.delete(token);
+    if(!p)this.fail('PreviewExpired');
+    return p;
+  }
+  async personalSubjectTake(token){
+    const p=this.#consumePersonalEdit(token);
+    if(p.field!=='subject')this.fail('PreviewExpired');
+    return this.#verifyPersonalEdit(p,false);
+  }
+  #confirmingEdits=new Set();
+  async personalSubjectReconcile(key,id){return this.#reconcilePersonalEdit('subject',key,id);}
+  async personalLocationReconcile(key,id){return this.#reconcilePersonalEdit('location',key,id);}
+  async personalBusyReconcile(key,id){return this.#reconcilePersonalEdit('busy',key,id);}
+  async personalSensitivityReconcile(key,id){return this.#reconcilePersonalEdit('sensitivity',key,id);}
+  async personalCategoriesReconcile(key,id){return this.#reconcilePersonalEdit('categories',key,id);}
+  async personalDetailsReconcile(key,id){return this.#reconcilePersonalEdit('details',key,id);}
+  async personalReminderReconcile(key,id){return this.#reconcilePersonalEdit('reminder',key,id);}
+  async personalTimeReconcile(key,id){return this.#reconcilePersonalEdit('time',key,id);}
+  async personalDaysReconcile(key,id){return this.#reconcilePersonalEdit('days',key,id);}
+  async personalDeleteReconcile(key,id){return this.#reconcilePersonalEdit('delete',key,id);}
+  async personalTimeStage(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision){
+    this.#personalTimeDraft(...arguments);
+    return this.#stagePersonalEdit('time',key,id,{expectedStart,expectedEnd,zoneId},{newStart,newEnd},revision);
+  }
+  async personalTimePreview(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision){
+    this.#personalTimeDraft(...arguments);
+    return this.#comparePersonalEdit('time',key,id,{expectedStart,expectedEnd,zoneId},{newStart,newEnd},revision,false);
+  }
+  #minute=/^[1-9]\d{3}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/;
+  #personalTimeDraft(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision){
+    if(arguments.length!==8||Array.from(arguments).some(v=>typeof v!=='string'||!v)||
+       !this.validPersonalRevision(revision)||!this.#minute.test(newStart)||!this.#minute.test(newEnd)||newStart>=newEnd)
+      this.fail('InvalidDraft');
+  }
+  #utcMinute(value){
+    if(typeof value!=='string'||!this.#minute.test(value.slice(0,16))||
+       !/^:00(?:\.0{1,7})?(?:Z|\+00:00)$/.test(value.slice(16)))return null;
+    return value.slice(0,16)+':00.000Z';
+  }
+  #timeTarget(zoneId,{start,end}){return JSON.stringify([zoneId,start,end]);}
+  #personalTimeView(v,selection,{expectedStart,expectedEnd,zoneId},{newStart,newEnd},revision){
+    if(v.revision!==revision||v.start!==expectedStart||v.end!==expectedEnd)this.fail('Stale');
+    if(v.allDay||selection.dateOnly)this.fail('InvalidDraft');
+    if(v.startZone?.id!==zoneId||v.endZone?.id!==zoneId)this.fail('Stale');
+    const {timeZone}=v.startZone;
+    if(typeof timeZone!=='string'||!timeZone||timeZone!==v.endZone.timeZone)this.fail('InvalidDraft');
+    const zones={[zoneId]:timeZone};
+    const convert=(date,time)=>{
+      const {iso,ambiguous}=Recurrence.localToUtc(date,time,zoneId,zones);
+      if(ambiguous||!time.endsWith(':00')||!this.#minute.test(iso.slice(0,16))||iso.slice(16)!==':00.000Z')
+        this.fail('InvalidDraft');
+      return iso;
+    };
+    // Даже однозначный момент UTC может попасть в повторяющуюся местную минуту.
+    const original=value=>{
+      const iso=this.#utcMinute(value);
+      if(!iso)this.fail('InvalidDraft');
+      const {date,time}=Recurrence.utcToWall(iso,zoneId,zones);
+      if(convert(date,time)!==iso)this.fail('InvalidDraft');
+      return iso;
+    };
+    const proposed=value=>convert(value.slice(0,10),value.slice(11)+':00');
+    let before,after;
+    try{
+      before={start:original(v.start),end:original(v.end)};
+      after={start:proposed(newStart),end:proposed(newEnd)};
+    }catch{this.fail('InvalidDraft');}
+    if(before.start>=before.end||after.start>=after.end||before.start===after.start&&before.end===after.end)
+      this.fail('InvalidDraft');
+    return {owner:v.owner,zoneId,before,after};
+  }
+  #personalRef(v){return typeof v==='string'&&v.length>0&&v.length<=4096&&!/[\s\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(v);}
+  #personalJournalContext(key){
+    // После перезапуска локальная строка может отсутствовать или уже иметь новый ChangeKey.
+    const b=this.personalMailbox(key),{hash,email:owner,gen}=b,p={key};
+    if(!this.validPersonalRevision(hash)||typeof owner!=='string')this.fail('IdentityChanged');
+    const guard=()=>{
+      this.personalEditAllowed();
+      this.personalMailbox(key,b);
+      if(b.hash!==hash||b.email!==owner)this.fail('IdentityChanged');
+      if(p.revoked||b.gen!==gen||b.ready!==true)this.fail('PreviewExpired');
+    };
+    const digest=value=>{
+      const result=this.h.hash(value);
+      if(!this.validPersonalRevision(result)){
+        if(typeof result?.then==='function')Promise.resolve(result).catch(()=>{});
+        this.fail('JournalInvalid');
+      }
+      return result;
+    };
+    const aliasFor=id=>digest(JSON.stringify(['personal-edit-lock-v1',hash,id]));
+    const validate=(e,field,id)=>{
+      const fields=['state','at','personalOp','item','ck','target'];
+      if(!e||typeof e!=='object'||Array.isArray(e)||Reflect.ownKeys(e).length!==fields.length||
+         !fields.every(k=>Object.hasOwn(e,k)))this.fail('JournalInvalid');
+      const {state,at,personalOp,item,ck,target}=e;
+      if(state!=='pending'||personalOp!==field||item!==id||!Number.isSafeInteger(at)||at<=0||at>Date.now()||
+         !this.#personalRef(ck)||!this.validPersonalRevision(target)||field==='delete'&&target!==digest('MoveToDeletedItems'))this.fail('JournalInvalid');
+      return {at,ck,target};
+    };
+    return {b,hash,owner,p,guard,digest,aliasFor,validate};
+  }
+  personalDeletePending(key){return this.#personalPending(true,key,arguments.length);}
+  personalEditPending(key){return this.#personalPending(false,key,arguments.length);}
+  async #personalPending(deleting,key,count){
+    this.personalEditAllowed();
+    if(count!==1||!this.#personalRef(key))this.fail('InvalidId');
+    const {b,hash,owner,p,guard,aliasFor,validate}=this.#personalJournalContext(key);
+    const checkSlot=id=>{if(this.#confirmingEdits.has(JSON.stringify([hash,id])))this.fail('Uncertain');};
+    this.activePersonalEdits.add(p);
+    try{
+      guard();
+      const items=await this.withJournalQueue(hash,async()=>{
+        guard();
+        const entries=await this.h.readJournal(b);
+        guard();
+        if(!entries||typeof entries!=='object'||Array.isArray(entries))this.fail('JournalInvalid');
+        const result=[];
+        for(const alias of Reflect.ownKeys(entries)){
+          const e=entries[alias];
+          if(e?.state==='sent')continue;
+          const field=e?.personalOp;
+          if(deleting?field!=='delete':!['subject','location','time','days','busy','reminder','sensitivity','categories','details'].includes(field))continue;
+          const id=e.item;
+          if(!this.#personalRef(id)||/\p{Bidi_Control}/u.test(id)||alias!==aliasFor(id))this.fail('JournalInvalid');
+          const {at}=validate(e,field,id);
+          checkSlot(id);
+          result.push(deleting?{id,at}:{id,at,field});
+        }
+        return result.sort((a,b)=>b.at-a.at||(a.id<b.id?-1:a.id>b.id?1:0));
+      });
+      guard();
+      for(const {id} of items)checkSlot(id);
+      return {owner,items};
+    }finally{this.activePersonalEdits.delete(p);}
+  }
+  async #reconcilePersonalEdit(field,key,id){
+    this.personalEditAllowed();
+    const ref=this.#personalRef;
+    if(!ref(key)||!ref(id))this.fail('InvalidId');
+    const {b,hash,owner,p,guard,digest,aliasFor,validate}=this.#personalJournalContext(key),W=this.W;
+    const slot=JSON.stringify([hash,id]),deleting=field==='delete';
+    if(this.#confirmingEdits.has(slot))this.fail('Uncertain');
+    this.#confirmingEdits.add(slot);
+    this.activePersonalEdits.add(p);
+    try{
+      guard();
+      const alias=aliasFor(id);
+      const pending=()=>this.withJournalQueue(hash,async()=>{
+        guard();
+        const entries=await this.h.readJournal(b);
+        guard();
+        if(!entries||typeof entries!=='object'||Array.isArray(entries)||!Object.hasOwn(entries,alias))this.fail('Uncertain');
+        return validate(entries[alias],field,id);
+      });
+      const original=await pending();
+      guard();
+      const ctx=await this.io(key,b,true,guard);
+      guard();
+      const read=async(op,body)=>{const xml=await ctx.read(op,body,guard);guard();return xml;};
+      const folder=await this.owned({...ctx,read},'calendar',deleting?'delete':true);
+      guard();
+      if(!ref(folder))this.fail('InvalidResponse');
+      const xml=await read('GetItem',W.personalModifyRequest(id));
+      guard();
+      let missing=false,same=false,match=false;
+      if(deleting){
+        // Строгий разбор ErrorItemNotFound отклоняет и успешный GetItem.
+        try{missing=W.personalDeleteMissing(ctx.parser,xml)===true;}
+        catch(e){if(!(e instanceof Ews.Fault&&e.code==='InvalidResponse'))throw e;}
+      }
+      if(!missing){
+        const range=field==='time'||field==='days',reminder=field==='reminder';
+        const d=deleting?W.personalDeleteRead(ctx.parser,xml):W.personalModifyRead(ctx.parser,xml,range,reminder);
+        let target=deleting?null:reminder?this.#personalReminderValue(d):d[field];
+        if(field==='details')target=this.#detailsTarget(d,'InvalidResponse');
+        if(field==='categories'){
+          // Отсутствие поля совместимо только с очисткой в новой версии.
+          if(!Object.hasOwn(d,'categories')){
+            if(d.ck===original.ck||original.target!==digest('[]'))this.fail('InvalidResponse');
+            target=[];
+          }
+          if(!this.#validPersonalCategories(target))this.fail('InvalidResponse');
+          target=JSON.stringify(target);
+        }
+        if(d.id!==id||!ref(d.ck)||!deleting&&!range&&typeof target!=='string')this.fail('InvalidResponse');
+        if(d.folder!==folder)this.fail('WrongFolder');
+        if(d.organizer!==owner)this.fail('WrongPrincipal');
+        same=d.ck===original.ck;
+
+        if(field==='busy'&&!this.#knownBusy(target))this.fail('InvalidResponse');
+        if(field==='sensitivity'&&!this.#knownSensitivity(target))this.fail('InvalidResponse');
+        if(range){
+          // Для целого дня wire проверяет обе местные полуночи до преобразования в даты.
+          const days=field==='days',start=days?d.start:this.#utcMinute(d.start),end=days?d.end:this.#utcMinute(d.end);
+          const valid=days?d.allDay===true&&this.#personalDay(start)&&this.#personalDay(end):!d.allDay&&start&&end;
+          target=valid&&start<end&&typeof d.startTz==='string'&&d.startTz&&d.startTz===d.endTz
+            ?this.#timeTarget(d.startTz,{start,end}):null;
+        }
+        match=target!==null&&digest(target)===original.target;
+      }
+      const current=await pending();
+      guard();
+      if(current.at!==original.at||current.ck!==original.ck||current.target!==original.target||same&&match)this.fail('Uncertain');
+      // Отсутствие исходного ID не доказывает перемещение; резерв остаётся.
+      if(missing)return {owner,state:'source-missing',verified:false};
+      // Совпадение значения не устанавливает автора изменения и не снимает резерв.
+      return {owner,state:same?'unchanged':match?'target-present':'changed',verified:false};
+    }finally{
+      this.activePersonalEdits.delete(p);
+      this.#confirmingEdits.delete(slot);
+    }
+  }
+  async personalSubjectConfirm(token){return this.#takeLockedPersonalEdit(token,'subject',true);}
+  async personalLocationConfirm(token){return this.#takeLockedPersonalEdit(token,'location',true);}
+  async personalBusyConfirm(token){return this.#takeLockedPersonalEdit(token,'busy',true);}
+  async personalSensitivityConfirm(token){return this.#takeLockedPersonalEdit(token,'sensitivity',true);}
+  async personalCategoriesConfirm(token){return this.#takeLockedPersonalEdit(token,'categories',true);}
+  async personalDetailsConfirm(token){return this.#takeLockedPersonalEdit(token,'details',true);}
+  async personalReminderConfirm(token){return this.#takeLockedPersonalEdit(token,'reminder',true);}
+  async personalTimeConfirm(token){return this.#takeLockedPersonalEdit(token,'time',true);}
+  async personalDaysConfirm(token){return this.#takeLockedPersonalEdit(token,'days',true);}
+  async personalDeleteConfirm(token){return this.#takeLockedPersonalEdit(token,'delete',true);}
+  async personalDeleteTake(token){return this.#takeLockedPersonalEdit(token,'delete',false);}
+  async #takeLockedPersonalEdit(token,field,confirm){
+    const p=this.#consumePersonalEdit(token);
+    this.personalEditAllowed();
+    // Захватываем запись до первого чтения: ответ старого GetItem может прийти
+    // уже после того, как другое подтверждение сняло свой резерв в журнале.
+    const key=JSON.stringify([p.hash,p.id]);
+    if(this.#confirmingEdits.has(key))this.fail('Uncertain');
+    if(p.field!==field)this.fail('PreviewExpired');
+    this.#confirmingEdits.add(key);
+    try{return await this.#verifyPersonalEdit(p,false,confirm);}
+    finally{this.#confirmingEdits.delete(key);}
+  }
+  // Только исходный guard связывает строгую сверку и резерв с этой отправкой.
+  #personalConfirmations=new WeakMap();
+  async #verifyPersonalEdit(p,stage,confirm=false){
+    const {field,key,id,expected,value,revision,selection,hash}=p,{b}=selection;
+    const guard=()=>{
+      this.personalEditAllowed();
+      if(p.revoked||!stage&&Date.now()>=p.expires)this.fail('PreviewExpired');
+      selection.check();
+      if(b.hash!==hash)this.fail('IdentityChanged');
+    };
+    // Во время сверки токена ещё нет или он уже поглощён, но отзыв действует.
+    this.activePersonalEdits.add(p);
+    if(confirm)this.#personalConfirmations.set(guard,{field});
+    try{
+      guard();
+      await this.personalSubjectUnlocked(b,id,guard);
+      guard();
+      const current={...selection,check:guard};
+      const view=field==='delete'?await this.#comparePersonalDelete(key,id,revision,current):
+        field==='reminder'?await this.#comparePersonalReminder(key,id,expected,value,revision,current):
+        await this.#comparePersonalEdit(field,key,id,expected,value,revision,true,current);
+      guard();
+      if(confirm&&field==='delete')return await this.#deletePersonalItem(guard,view.owner);
+      if(confirm)return await this.#updatePersonalEdit(guard,view);
+      await this.personalSubjectUnlocked(b,id,guard);
+      guard();
+      if(!stage)return view;
+      const now=Date.now();
+      for(const [token,edit] of this.personalEdits)if(edit.expires<=now)this.personalEdits.delete(token);
+      if(this.personalEdits.size>=100)this.fail('TooManyPreviews');
+      const token=`personal-edit:${this.h.uuid()}:${++this.personalEditSeq}`;
+      guard();
+      p.expires=now+5*60*1000;
+      this.personalEdits.set(token,p);
+      return {...view,token};
+    }finally{this.#personalConfirmations.delete(guard);this.activePersonalEdits.delete(p);}
+  }
+  async #deletePersonalItem(guard,owner){
+    const operation=this.#personalConfirmations.get(guard),{ctx,d:{id,ck}}=operation,W=this.W;
+    if(typeof W.personalDeleteAck!=='function')this.fail('Unavailable');
+    const body=Ews.wrap(W.personalDeleteRequest(id,ck));
+    await this.personalSubjectReserve(ctx.b,id,ck,'MoveToDeletedItems',guard);
+    if(!operation.pending)this.fail('JournalInvalid');
+    guard();
+    try{
+      const answer=await ctx.call('DeleteItem',body);
+      guard();
+      if(W.personalDeleteAck(ctx.parser,answer)!==true)this.fail('Uncertain');
+      // ACK не доказывает перемещение: резерв остаётся даже при успехе.
+      return {owner,state:'acknowledged',verified:false};
+    }catch{this.fail('Uncertain');}
+  }
+  async #updatePersonalEdit(guard,view){
+    const operation=this.#personalConfirmations.get(guard),{ctx,d,field}=operation,W=this.W;
+    const {b,parser}=ctx,{id,ck}=d,{after}=view,hash=b.hash;
+    if(typeof W.personalSubjectAck!=='function')this.fail('Unavailable');
+    const time=field==='time',days=field==='days',range=time||days,reminder=field==='reminder';
+    const categories=field==='categories',details=field==='details';
+    const target=details?this.#detailsTarget(after):categories?JSON.stringify(after):range?this.#timeTarget(view.zoneId,after):after;
+    if(details&&typeof W.personalDetailsUpdate!=='function')this.fail('Unavailable');
+    let body=details?null:days?W.personalDaysUpdate(id,ck,view.zoneId,view.before.start,view.before.end,after.start,after.end):
+      time?W.personalTimeUpdate(id,ck,view.before.start,view.before.end,after.start,after.end):
+      field==='busy'?W.personalBusyUpdate(id,ck,after):
+      field==='sensitivity'?W.personalSensitivityUpdate(id,ck,after):
+      categories?W.personalCategoriesUpdate(id,ck,target):
+      reminder?W.personalReminderUpdate(id,ck,after):
+      field==='location'?W.personalLocationUpdate(id,ck,after):W.personalSubjectUpdate(id,ck,after);
+    await this.personalSubjectReserve(b,id,ck,target,guard);
+    const {alias,pending}=operation;
+    if(!pending)this.fail('JournalInvalid');
+    guard();
+    try{
+      if(details){
+        body=W.personalDetailsUpdate(id,ck,after.subject,after.location);
+        guard();
+      }
+      const answer=await ctx.call('UpdateItem',body);
+      guard();
+      const next=W.personalSubjectAck(parser,answer,id,ck);
+      if(typeof next!=='string'||!next||next===ck)this.fail('Uncertain');
+      const xml=await ctx.read('GetItem',W.personalModifyRequest(id),guard);
+      guard();
+      const result=W.personalModifyRead(parser,xml,range,reminder);
+      const actual=time?{...result,start:this.#utcMinute(result.start),end:this.#utcMinute(result.end)}:result;
+      const expected={...d,...(range||details?after:reminder?{}:{[field]:after}),ck:next};
+      if(categories&&!after.length&&!Object.hasOwn(result,'categories'))delete expected.categories;
+      if(reminder){
+        expected.reminderSet=after!=='off';
+        if(expected.reminderSet)expected.reminderMinutes=Number(after);
+        else delete expected.reminderMinutes;
+      }
+      const same=(x,y)=>x===y||!!(x&&y&&typeof x==='object'&&typeof y==='object'&&
+        Array.isArray(x)===Array.isArray(y)&&Object.keys(x).length===Object.keys(y).length&&
+        Object.keys(x).every(k=>Object.hasOwn(y,k)&&same(x[k],y[k])));
+      if(!same(expected,actual))this.fail('Uncertain');
+      await this.withJournalQueue(hash,async()=>{
+        guard();
+        const entries=await this.h.readJournal(b);
+        guard();
+        if(!Object.hasOwn(entries,alias)||!same(pending,entries[alias]))this.fail('Uncertain');
+        const rest={...entries};delete rest[alias];
+        try{
+          await this.h.saveJournal(b,rest);
+          guard();
+        }catch(e){
+          // Ошибка возможна уже после фиксации. Не затираем чужой резерв и соседей.
+          if(b.hash===hash){
+            const current=await this.h.readJournal(b);
+            if(b.hash===hash&&!Object.hasOwn(current,alias))await this.h.saveJournal(b,{...current,[alias]:pending});
+          }
+          throw e;
+        }
+      });
+      guard();
+      return {...view,verified:true};
+    }catch{this.fail('Uncertain');}
+  }
+  async personalSubjectCheck(key,id,expectedSubject,newSubject,revision,selection){
+    return this.comparePersonalSubject(key,id,expectedSubject,newSubject,revision,true,selection);
+  }
+  async comparePersonalSubject(key,id,expectedSubject,newSubject,revision,strict,selection){
+    return this.#comparePersonalEdit('subject',key,id,expectedSubject,newSubject,revision,strict,selection);
+  }
+  #personalDraft(field,key,id,expected,value,revision){
+    if(!this.validPersonalRevision(revision)||[key,id,expected,value].some(v=>typeof v!=='string')||
+       /[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]/u.test(value)||
+       field==='location'&&/\p{Bidi_Control}/u.test(value))this.fail('InvalidDraft');
+    const after=value.trim();
+    if((!after&&(field!=='location'||value!==''))||after.length>255)this.fail('InvalidDraft');
+    return after;
+  }
+  async #comparePersonalEdit(field,key,id,expected,value,revision,strict,selection){
+    if(field==='busy')return this.#comparePersonalBusy(key,id,expected,value,revision,selection);
+    if(field==='sensitivity')return this.#comparePersonalSensitivity(key,id,expected,value,revision,selection);
+    if(field==='categories')return this.#comparePersonalCategories(key,id,expected,value,revision,selection);
+    if(field==='days')return this.#comparePersonalDays(key,id,expected,value,revision,selection);
+    if(field==='details')return this.#comparePersonalDetails(key,id,expected,value,revision,selection);
+    if(field==='schedule')return this.#comparePersonalSchedule(key,id,expected,value,revision,selection);
+    if(field==='description')return this.#comparePersonalDescription(key,id,expected,value,revision,selection);
+    const after=field==='time'?null:this.#personalDraft(field,key,id,expected,value,revision);
+    selection??=this.personalSelection(key,id);
+    const view=await (strict
+      ?this.personalInspection(key,id,selection,true,field==='time'):this.personalInspect(key,id,selection));
+    selection.check();
+    const {owner,[field]:before,revision:current}=view;
+    if(owner!==selection.owner)this.fail('IdentityChanged');
+    if(field==='time')return this.#personalTimeView(view,selection,expected,value,revision);
+    if(before!==expected||current!==revision)this.fail('Stale');
+    if(before.trim()===after)this.fail('InvalidDraft');
+    return {owner,before,after};
+  }
+  #personalDeleteDraft(key,id,revision){
+    if(arguments.length!==3||typeof key!=='string'||typeof id!=='string'||!this.validPersonalRevision(revision))this.fail('InvalidDraft');
+  }
+  async personalDeleteStage(key,id,revision){
+    this.#personalDeleteDraft(...arguments);
+    return this.#stagePersonalEdit('delete',key,id,undefined,undefined,revision);
+  }
+  personalDaysDiscard(token){return this.#discardPersonalEdit(token,'days');}
+  async personalDaysTake(token){return this.#takeLockedPersonalEdit(token,'days',false);}
+  async personalDaysStage(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision){
+    const value=this.#personalDaysDraft(...arguments);
+    return this.#stagePersonalEdit('days',key,id,{expectedStart,expectedEnd,zoneId},value,revision);
+  }
+  #personalDaysDraft(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision){
+    if(arguments.length!==8||Array.from(arguments).some(v=>typeof v!=='string'||!v.trim())||
+       !this.validPersonalRevision(revision)||![expectedStart,expectedEnd,newFirst,newLast].every(this.#personalDay)||
+       expectedStart>=expectedEnd||newFirst>newLast||newLast==='9999-12-31')this.fail('InvalidDraft');
+    // Следующая календарная дата, а не 24 часа после местной полуночи.
+    const next=new Date(newLast);
+    next.setUTCDate(next.getUTCDate()+1);
+    return {start:newFirst,end:next.toISOString().slice(0,10)};
+  }
+  async personalDaysCheck(key,id,expectedStart,expectedEnd,zoneId,newFirst,newLast,revision){
+    const value=this.#personalDaysDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalDays(key,id,{expectedStart,expectedEnd,zoneId},value,revision,{...selection,check});
+  }
+  async #comparePersonalDays(key,id,{expectedStart,expectedEnd,zoneId},value,revision,selection){
+    if(!selection.dateOnly)this.fail('InvalidDraft');
+    const after={...value};
+    const v=await this.personalInspection(key,id,selection,true,true);
+    selection.check();
+    if(v.revision!==revision||v.allDay!==true||v.start!==expectedStart||v.end!==expectedEnd||
+       selection.startTz!==zoneId||v.startZone?.id!==zoneId||v.endZone?.id!==zoneId)this.fail('Stale');
+    const {owner,start,end}=v,before={start,end},{timeZone}=v.startZone;
+    if(!timeZone||timeZone!==v.endZone.timeZone||start===after.start&&end===after.end)this.fail('InvalidDraft');
+    const zones={[zoneId]:timeZone};
+    const midnight=date=>{
+      const {iso,ambiguous}=Recurrence.localToUtc(date,'00:00:00',zoneId,zones);
+      const wall=Recurrence.utcToWall(iso,zoneId,zones);
+      if(ambiguous||wall.date!==date||wall.time!=='00:00:00')this.fail('InvalidDraft');
+      return iso;
+    };
+    try{
+      for(const range of [before,after])if(midnight(range.start)>=midnight(range.end))this.fail('InvalidDraft');
+    }catch{this.fail('InvalidDraft');}
+    return {owner,zoneId,before,after};
+  }
+  #knownBusy(value){return ['Free','Tentative','Busy','OOF'].includes(value);}
+  #personalBusyDraft(key,id,expectedBusy,newBusy,revision){
+    if(arguments.length!==5||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+       !this.#knownBusy(expectedBusy)||!this.#knownBusy(newBusy)||expectedBusy===newBusy||
+       !this.validPersonalRevision(revision))this.fail('InvalidDraft');
+  }
+  async personalBusyStage(key,id,expectedBusy,newBusy,revision){
+    this.#personalBusyDraft(...arguments);
+    return this.#stagePersonalEdit('busy',key,id,expectedBusy,newBusy,revision);
+  }
+  async personalBusyCheck(key,id,expectedBusy,newBusy,revision){
+    this.#personalBusyDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalBusy(key,id,expectedBusy,newBusy,revision,{...selection,check});
+  }
+  async #comparePersonalBusy(key,id,expectedBusy,newBusy,revision,selection){
+    const view=await this.personalInspection(key,id,selection,true);
+    selection.check();
+    if(view.owner!==selection.owner)this.fail('IdentityChanged');
+    if(view.busy!==expectedBusy)this.fail('Stale');
+    if(view.revision!==revision)this.fail('Stale');
+    return {owner:view.owner,before:view.busy,after:newBusy};
+  }
+  #knownSensitivity(value){return ['Normal','Personal','Private','Confidential'].includes(value);}
+  #personalSensitivityDraft(key,id,expectedSensitivity,newSensitivity,revision){
+    if(arguments.length!==5||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+       !this.#knownSensitivity(expectedSensitivity)||!this.#knownSensitivity(newSensitivity)||expectedSensitivity===newSensitivity||
+       !this.validPersonalRevision(revision))this.fail('InvalidDraft');
+  }
+  async personalSensitivityStage(key,id,expectedSensitivity,newSensitivity,revision){
+    this.#personalSensitivityDraft(...arguments);
+    return this.#stagePersonalEdit('sensitivity',key,id,expectedSensitivity,newSensitivity,revision);
+  }
+  async personalSensitivityCheck(key,id,expectedSensitivity,newSensitivity,revision){
+    this.#personalSensitivityDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalSensitivity(key,id,expectedSensitivity,newSensitivity,revision,{...selection,check});
+  }
+  async #comparePersonalSensitivity(key,id,expectedSensitivity,newSensitivity,revision,selection){
+    const view=await this.personalInspection(key,id,selection,true);
+    selection.check();
+    if(view.owner!==selection.owner)this.fail('IdentityChanged');
+    if(!this.#knownSensitivity(view.sensitivity))this.fail('InvalidResponse');
+    if(view.sensitivity!==expectedSensitivity||view.revision!==revision)this.fail('Stale');
+    return {owner:view.owner,before:view.sensitivity,after:newSensitivity};
+  }
+  #validPersonalText(v){
+    return typeof v==='string'&&v.length>0&&v.length<=255&&v===v.trim()&&
+      !/[\p{Cc}\p{Bidi_Control}\p{Surrogate}\u2028\u2029\ufffe\uffff]/u.test(v);
+  }
+  #detailsTarget({subject,location},code='InvalidDraft'){
+    if(!this.#validPersonalText(subject)||location!==''&&!this.#validPersonalText(location))this.fail(code);
+    return JSON.stringify([subject,location]);
+  }
+  #checkDetailsTarget(raw){
+    if(typeof raw!=='string'||raw.length>2*255*2+7)this.fail('InvalidDraft');
+    let pair;
+    try{pair=JSON.parse(raw);}catch{this.fail('InvalidDraft');}
+    if(!Array.isArray(pair)||pair.length!==2||this.#detailsTarget({subject:pair[0],location:pair[1]})!==raw)
+      this.fail('InvalidDraft');
+  }
+  personalDetailsDiscard(token){return this.#discardPersonalEdit(token,'details');}
+  async personalDetailsTake(token){return this.#takeLockedPersonalEdit(token,'details',false);}
+  async personalDetailsStage(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision){
+    const {expected,value}=this.#personalDetailsDraft(...arguments);
+    return this.#stagePersonalEdit('details',key,id,expected,value,revision);
+  }
+  #personalDetailsDraft(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision){
+    if(arguments.length!==7||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+       ![expectedSubject,newSubject].every(v=>this.#validPersonalText(v))||
+       ![expectedLocation,newLocation].every(v=>v===''||this.#validPersonalText(v))||
+       expectedSubject===newSubject||expectedLocation===newLocation||!this.validPersonalRevision(revision))
+      this.fail('InvalidDraft');
+    return {expected:Object.freeze({subject:expectedSubject,location:expectedLocation}),
+      value:Object.freeze({subject:newSubject,location:newLocation})};
+  }
+  #personalScheduleDraft(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                         newSubject,newLocation,newStart,newEnd,revision){
+    if(arguments.length!==12)this.fail('InvalidDraft');
+    const {expected,value}=this.#personalDetailsDraft(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision);
+    this.#personalTimeDraft(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision);
+    const start=this.#utcMinute(expectedStart),end=this.#utcMinute(expectedEnd);
+    if(!start||!end||start>=end||![start,end,newStart,newEnd].every(v=>this.#personalDay(v.slice(0,10)))||
+       zoneId.length>128||zoneId.endsWith(' ')||!/^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(zoneId))this.fail('InvalidDraft');
+    return {expected:Object.freeze({...expected,expectedStart,expectedEnd,zoneId}),
+      value:Object.freeze({...value,newStart,newEnd})};
+  }
+  async personalScheduleStage(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                              newSubject,newLocation,newStart,newEnd,revision){
+    const {expected,value}=this.#personalScheduleDraft(...arguments);
+    return this.#stagePersonalEdit('schedule',key,id,expected,value,revision);
+  }
+  personalScheduleDiscard(token){return this.#discardPersonalEdit(token,'schedule');}
+  async personalScheduleTake(token){return this.#takeLockedPersonalEdit(token,'schedule',false);}
+  async personalScheduleCheck(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                              newSubject,newLocation,newStart,newEnd,revision){
+    const {expected,value}=this.#personalScheduleDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalSchedule(key,id,expected,value,revision,{...selection,check});
+  }
+  async #comparePersonalSchedule(key,id,expected,value,revision,selection){
+    const view=await this.personalInspection(key,id,selection,true,true);
+    selection.check();
+    if(view.owner!==selection.owner)this.fail('IdentityChanged');
+    if(view.subject!==expected.subject||view.location!==expected.location)this.fail('Stale');
+    const {owner,zoneId,before,after}=this.#personalTimeView(view,selection,expected,value,revision);
+    return {owner,zoneId,before:{subject:view.subject,location:view.location,...before},
+      after:{subject:value.subject,location:value.location,...after}};
+  }
+  async personalDetailsCheck(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision){
+    const {expected,value}=this.#personalDetailsDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalDetails(key,id,expected,value,revision,{...selection,check});
+  }
+  async #comparePersonalDetails(key,id,expected,value,revision,selection){
+    const {owner,subject,location,revision:current}=await this.personalInspection(key,id,selection,true);
+    selection.check();
+    if(owner!==selection.owner)this.fail('IdentityChanged');
+    if(subject!==expected.subject||location!==expected.location||current!==revision)this.fail('Stale');
+    return {owner,before:{subject,location},after:{...value}};
+  }
+  #validPersonalCategories(items){
+    return Array.isArray(items)&&items.length<=20&&new Set(items).size===items.length&&
+      items.every(v=>this.#validPersonalText(v));
+  }
+  #parsePersonalCategories(raw){
+    if(typeof raw!=='string'||raw.length>20*(255*2+3)+1)this.fail('InvalidDraft');
+    let items;
+    try{items=JSON.parse(raw);}catch{this.fail('InvalidDraft');}
+    if(!this.#validPersonalCategories(items)||JSON.stringify(items)!==raw)this.fail('InvalidDraft');
+    return items;
+  }
+  #personalCategoriesDraft(key,id,expectedCategories,newCategories,revision){
+    if(arguments.length!==5||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+       !this.validPersonalRevision(revision)||expectedCategories===newCategories)this.fail('InvalidDraft');
+    this.#parsePersonalCategories(expectedCategories);
+    return this.#parsePersonalCategories(newCategories);
+  }
+  async personalCategoriesStage(key,id,expectedCategories,newCategories,revision){
+    const after=this.#personalCategoriesDraft(...arguments);
+    return this.#stagePersonalEdit('categories',key,id,expectedCategories,after,revision);
+  }
+  async personalCategoriesCheck(key,id,expectedCategories,newCategories,revision){
+    const after=this.#personalCategoriesDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalCategories(key,id,expectedCategories,after,revision,{...selection,check});
+  }
+  async #comparePersonalCategories(key,id,expectedCategories,after,revision,selection){
+    const view=await this.personalInspection(key,id,selection,true);
+    selection.check();
+    const {owner,categories:before}=view;
+    if(owner!==selection.owner)this.fail('IdentityChanged');
+    if(!this.#validPersonalCategories(before))this.fail('InvalidResponse');
+    if(JSON.stringify(before)!==expectedCategories||view.revision!==revision)this.fail('Stale');
+    return {owner,before:[...before],after:[...after]};
+  }
+  #validPersonalDescription(v){
+    return typeof v==='string'&&v.length<=16000&&
+      !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff\p{Surrogate}\p{Bidi_Control}]/u.test(v);
+  }
+  #personalDescriptionDraft(key,id,expectedDescription,newDescription,revision){
+    if(arguments.length!==5||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+       !this.#validPersonalDescription(expectedDescription)||!this.#validPersonalDescription(newDescription)||
+       expectedDescription===newDescription||
+       !this.validPersonalRevision(revision))this.fail('InvalidDraft');
+  }
+  async personalDescriptionStage(key,id,expectedDescription,newDescription,revision){
+    this.#personalDescriptionDraft(...arguments);
+    return this.#stagePersonalEdit('description',key,id,expectedDescription,newDescription,revision);
+  }
+  personalDescriptionDiscard(token){return this.#discardPersonalEdit(token,'description');}
+  async personalDescriptionTake(token){return this.#takeLockedPersonalEdit(token,'description',false);}
+  async personalDescriptionCheck(key,id,expectedDescription,newDescription,revision){
+    this.#personalDescriptionDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalDescription(key,id,expectedDescription,newDescription,revision,{...selection,check});
+  }
+  async #comparePersonalDescription(key,id,expectedDescription,newDescription,revision,selection){
+    const view=await this.personalInspection(key,id,selection,'description');
+    selection.check();
+    const {owner,description:before}=view;
+    if(owner!==selection.owner)this.fail('IdentityChanged');
+    if(!this.#validPersonalDescription(before))this.fail('InvalidResponse');
+    if(before!==expectedDescription||view.revision!==revision)this.fail('Stale');
+    return {owner,before,after:newDescription};
+  }
+  #personalReminderDraft(key,id,expectedReminder,newReminder,revision){
+    const valid=v=>v==='off'||typeof v==='string'&&/^(?:0|[1-9]\d{0,4})$/.test(v)&&Number(v)<=20100;
+    if(arguments.length!==5||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+       !valid(expectedReminder)||!valid(newReminder)||expectedReminder===newReminder||
+       !this.validPersonalRevision(revision))this.fail('InvalidDraft');
+  }
+  async personalReminderCheck(key,id,expectedReminder,newReminder,revision){
+    this.#personalReminderDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalReminder(key,id,expectedReminder,newReminder,revision,{...selection,check});
+  }
+  #personalReminderValue({reminderSet,reminderMinutes}){
+    if(typeof reminderSet!=='boolean'||reminderSet&&(!Number.isInteger(reminderMinutes)||
+       reminderMinutes<0||reminderMinutes>20100))this.fail('InvalidResponse');
+    return reminderSet?String(reminderMinutes):'off';
+  }
+  async #comparePersonalReminder(key,id,expectedReminder,newReminder,revision,selection){
+    const view=await this.personalInspection(key,id,selection,'reminder');
+    selection.check();
+    if(view.owner!==selection.owner)this.fail('IdentityChanged');
+    const before=this.#personalReminderValue(view);
+    if(before!==expectedReminder||view.revision!==revision)this.fail('Stale');
+    return {owner:view.owner,before,after:newReminder};
+  }
+  async personalDeleteCheck(key,id,revision){
+    this.#personalDeleteDraft(...arguments);
+    this.personalEditAllowed();
+    const selection=this.personalSelection(key,id);
+    const check=()=>{this.personalEditAllowed();selection.check();};
+    return this.#comparePersonalDelete(key,id,revision,{...selection,check});
+  }
+  async #comparePersonalDelete(key,id,revision,selection){
+    const view=await this.personalInspection(key,id,selection,'delete');
+    selection.check();
+    if(view.revision!==revision)this.fail('Stale');
+    const {owner,subject,start,end}=view;
+    return {owner,subject,start,end,allDay:view.allDay===true};
+  }
+  async personalInspect(key,id,selection=this.personalSelection(key,id)){
+    return this.personalInspection(key,id,selection,false);
+  }
+  async personalInspection(key,id,selection,strict,time=false){
+    const {b,owner,ck,dateOnly,from,to,check}=selection,W=this.W;
     const ctx=await this.io(key,b,true,check);
     const read=async(op,body)=>{const xml=await ctx.read(op,body,check);check();return xml;};
     check();
-    const folder=await this.owned({...ctx,read});
+    const folder=await this.owned({...ctx,read},'calendar',strict);
     check();
-    const xml=await read('GetItem',W.personalReadRequest(id,true,true));
+    const xml=await read('GetItem',strict==='description'?W.personalDescriptionRequest(id):
+      strict?W.personalModifyRequest(id):W.personalReadRequest(id,true,true));
     check();
-    const d=W.personalRead(ctx.parser,xml,true,true,true);
+    const d=strict==='delete'?W.personalDeleteRead(ctx.parser,xml):
+      strict==='description'?W.personalDescriptionRead(ctx.parser,xml):
+      strict?W.personalModifyRead(ctx.parser,xml,time,strict==='reminder'):W.personalRead(ctx.parser,xml,true,true,true);
+    const operation=strict&&this.#personalConfirmations.get(check);
+    if(operation)Object.assign(operation,{ctx,d:{...d,...(Array.isArray(d.categories)?{categories:[...d.categories]}:{})}});
     if(d.id!==id)this.fail('InvalidResponse');
     if(d.folder!==folder)this.fail('WrongFolder');
     if(d.ck!==ck)this.fail('Stale');
-    if(d.organizer!==''&&d.organizer!==owner)this.fail('WrongPrincipal');
+    if(d.organizer!==owner&&(strict||d.organizer!==''))this.fail('WrongPrincipal');
     const {subject,start,end,location,busy,sensitivity}=d;
     if((d.allDay===true)!==dateOnly)this.fail('Stale');
     const same=(actual,cached)=>dateOnly?actual===cached:Date.parse(actual)===Date.parse(cached);
     if(!same(start,from)||!same(end,to))this.fail('Stale');
     const view={owner,subject,start,end,location,busy,sensitivity,...(dateOnly?{allDay:true}:{})};
-    if(!dateOnly){
+    if(!dateOnly||(!strict||time===true)&&(!d.endTz||d.startTz===d.endTz)){
       const zones=typeof EwsZones!=='undefined'?EwsZones:null;
       for(const [key,id] of [['startZone',d.startTz],['endZone',d.endTz]]){
         if(typeof id!=='string'||id.length>128||id.endsWith(' ')||!/^[A-Za-z][A-Za-z0-9 ._+()/-]*$/.test(id))continue;
@@ -242,6 +1042,15 @@ var MeetingController = class {
     }
     if(typeof reminderSet==='boolean')view.reminderSet=reminderSet;
     if(reminderSet===true&&Number.isSafeInteger(reminderMinutes)&&reminderMinutes>=0)view.reminderMinutes=reminderMinutes;
+    if(typeof this.h.hash==='function'){
+      if(!this.personalBindingIds.has(b)){
+        if(strict)this.fail('Stale');
+        this.personalBindingIds.set(b,++this.personalBindingSeq);
+      }
+      const revision=this.h.hash(JSON.stringify(['personal-subject-v1',this.personalBindingIds.get(b),b.gen,
+        key,owner,folder,id,ck,start,end,dateOnly,subject]));
+      if(this.validPersonalRevision(revision))view.revision=revision;
+    }
     return view;}
   personalView(v,owner){const {subject,start,end,allDay,busy,sensitivity,location,body,reminder,categories}=v;
     const view={kind:'personal',owner,subject,start,end,allDay,busy,sensitivity,location,body,reminder,categories,attachments:this.attachmentSummary(v.attachments)};
