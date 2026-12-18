@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Рабочий календарь Exchange",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "author": "FASTCHIP",
   "homepage_url": "https://github.com/FASTCHIP/ews-thunderbird",
   "description": "Exchange Server: календарь, адресная книга, планировщик, встречи, ответы и изменение участников и переговорных.",

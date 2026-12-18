@@ -9,6 +9,7 @@ async function page(mode='full',missing,items=[]){
  function element(){return {value:'',checked:false,textContent:'',dataset:{},children:[],append(...nodes){this.children.push(...nodes);},
   replaceChildren(...nodes){this.children=nodes;},addEventListener(){},focus(){p.focus=this;},setAttribute(k,v){this[k]=v;},removeAttribute(){},querySelectorAll(){return [];}};}
  for(const [tag,id] of html.matchAll(/<\w+\b[^>]*\bid="([^"]+)"[^>]*>/g))e[id]={...element(),id,hidden:/\bhidden\b/.test(tag)};
+ e.pAttachments.querySelector=()=>element();
  e.pBrowse.append(e.pDetail,e.pSubjectDraft,e.pLocationDraft,e.pCheckDetails,e.pDetailsDiff);
  e.pSubjectDraft.append(e.pNewSubject);e.pLocationDraft.append(e.pNewLocation,e.pClearLocation);
  const document={getElementById:id=>e[id],createElement:element,querySelectorAll:()=>[]};
@@ -26,6 +27,7 @@ async function page(mode='full',missing,items=[]){
    personalDetailsDiscard(...a){calls.push(['discard',...a]);},
    personalDetailsConfirm(...a){calls.push(['confirm',...a]);return p.confirmed;},
    personalEditPending(...a){calls.push(['list',...a]);return {owner,items};},
+   personalItemPending(...a){calls.push(['item',...a]);return p.pending;},
    personalDetailsReconcile(...a){calls.push(['reconcile',...a]);return {owner,state:'target-present',verified:false};}
   });
   if(missing)delete api[missing];
@@ -39,7 +41,7 @@ async function page(mode='full',missing,items=[]){
  const open=async id=>{e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();};await open('one');
  const input=(field,value)=>{field.value=value;field.oninput();};input(e.pNewSubject,after.subject);input(e.pNewLocation,after.location);
  const buttons=()=>e.pLocationDraft.children.filter(b=>!b.hidden&&b.type==='button');
- return Object.assign(p,{open,input,buttons,close:()=>close.forEach(fn=>fn()),text:()=>e.pDetailsDiff.textContent,
+ return Object.assign(p,{api,open,input,buttons,close:()=>close.forEach(fn=>fn()),text:()=>e.pDetailsDiff.textContent,
   warning:writeWarning=>context.applyWriteMode({writeWarning}),save:()=>buttons().find(b=>b.textContent==='Сохранить тему и место'),
   stage:()=>buttons().find(b=>b.textContent==='Подготовить обзор темы и места'),back:()=>buttons().find(b=>b.textContent==='Назад')});
 }
@@ -71,8 +73,28 @@ test('Обязательны обе правки; очистка отличае�
   assert.match(p.text(),clear?/Стало: очистить\./:/Стало: «очистить»\./);
  }
 });
+function selectTwo(e){
+ e.pCandidate.value='two';e.pCandidate.onchange();
+ const nodes=e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children);
+ const find=id=>nodes.find(n=>n.id===id);
+ const stay=find('pDescriptionStay'),drop=find('pDescriptionDrop');
+ assert.ok(stay&&drop&&!stay.hidden&&!drop.hidden&&!stay.disabled&&!drop.disabled,'Нет выбора при смене записи');
+ assert.match(find('pDescriptionWarning').textContent,/\S/);
+ assert.equal(e.pCandidate.value,'one');assert.equal(e.pDetail.hidden,false);
+ return {stay,drop};
+}
+async function changeCard({e}){
+ await selectTwo(e).drop.onclick();assert.equal(e.pCandidate.value,'two');assert.ok(e.pDetail.hidden);
+ await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);assert.equal(e.pCandidate.value,'two');
+ assert.equal(e.pNewSubject.value,before.subject);assert.equal(e.pNewLocation.value,before.location);
+}
+async function changeOwner({e}){
+ e.owner.value='b';await e.owner.onchange();assert.equal(e.switchNotice.hidden,false);assert.match(e.switchText.textContent,/\S/);
+ assert.equal(e.owner.value,'a');assert.equal(e.pDetail.hidden,false);assert.ok(!e.switchConfirm.disabled);
+ await e.switchConfirm.onclick();assert.equal(e.owner.value,'b');assert.ok(e.pDetail.hidden&&e.switchNotice.hidden);
+}
 test('Закрытие, смена карточки, ящика и правки отзывают даже поздний токен',async()=>{
- for(const action of [p=>p.close(),p=>p.open('two'),p=>{p.e.owner.value='b';return p.e.owner.onchange();},
+ for(const action of [p=>p.close(),changeCard,changeOwner,
   p=>p.input(p.e.pNewSubject,'Б'),p=>p.input(p.e.pNewLocation,'В'),p=>{p.e.pClearLocation.checked=true;p.e.pClearLocation.onchange();}]){
   for(const late of [false,true]){
    const p=await page();let finish;if(late)p.result=new Promise(r=>{finish=r;});
@@ -117,6 +139,33 @@ test('Смена времени отменяет обзор, возврат к �
 });
 
 const verified={owner,before,after,verified:true};
+function noPartial(box){
+ for(const node of box.children||[])if(!node.hidden){
+  assert.doesNotMatch(node.id||'',/^pPartial(Warning|Stay|Save)$/);noPartial(node);
+ }
+}
+test('Тема и место: изменённое окончание запрещает Stage, тихая подмена после обзора отзывает токен',async()=>{
+ const p=await page('api'),{e,calls}=p,end=e.pNewEnd,initial=end.value,changed='2030-01-02T12:00';
+ p.input(end,changed);assert.ok(p.stage().disabled);await p.stage().onclick();
+ assert.deepEqual(calls,[]);assert.equal(end.value,changed);noPartial(e.pBrowse);
+ p.input(end,initial);assert.equal(p.stage().disabled,false);
+ end.value=changed;await p.stage().onclick();assert.deepEqual(calls,[]);noPartial(e.pBrowse);
+ p.input(end,initial);await p.stage().onclick();const save=p.save().onclick;
+ end.value=changed;await save();await save();noPartial(e.pBrowse);
+ assert.equal(end.value,changed);assert.equal(p.save(),undefined);
+ assert.deepEqual(calls,[['stage',...args],['discard',reply.token]]);
+});
+test('Тема и место: после «Остаться» поздний токен отзывается, новый обзор сохраняется',async()=>{
+ const p=await page('confirm'),{e}=p,gate=Promise.withResolvers();p.result=gate.promise;
+ const late=p.stage().onclick();assert.deepEqual(p.calls,[args]);
+ await selectTwo(e).stay.onclick();assert.equal(e.pCandidate.value,'one');assert.equal(e.pDetail.hidden,false);
+ assert.equal(e.pNewSubject.value,after.subject);assert.equal(e.pNewLocation.value,after.location);
+ gate.resolve(reply);await late;assert.deepEqual(p.calls,[args,['discard','Exact-T']]);assert.equal(p.save(),undefined);
+ p.result={...reply,token:'New'};p.confirmed=verified;await p.stage().onclick();
+ const save=p.save().onclick;await save();await save();
+ assert.deepEqual(p.calls,[args,['discard','Exact-T'],args,['confirm','New']]);
+ assert.match(e.pBrowseStatus.textContent,/Тема и место сохранены и проверены/);
+});
 test('Штатный редактор требует все методы, сверка остаётся независимой',async()=>{
  for(const missing of ['personalDetailsCheck','personalDetailsStage','personalDetailsDiscard','personalDetailsConfirm','personalDetailsReconcile','personalEditPending']){
   const p=await page('api',missing);assert.deepEqual(p.buttons(),[],missing);
@@ -124,9 +173,99 @@ test('Штатный редактор требует все методы, све
  }
  const p=await page('api');assert.ok(p.stage());await p.e.pCheckDetails.onclick();
  await p.stage().onclick();p.back().onclick();p.result={...reply,token:'New'};p.confirmed=verified;
- await p.stage().onclick();await p.save().onclick();
+ await p.stage().onclick();noPartial(p.e.pBrowse);await p.save().onclick();noPartial(p.e.pBrowse);
  assert.deepEqual(p.calls,[['сверка',...args],['stage',...args],['discard','Exact-T'],['stage',...args],['confirm','New']]);
  assert.match(p.e.pBrowseStatus.textContent,/Тема и место сохранены и проверены/);
+});
+const unknown='Результат сохранения неизвестен. Не повторяйте сохранение. Проверьте событие в Exchange.';
+const unavailable='Сверка этого изменения недоступна. Изменение не подтверждено. Не повторяйте сохранение.';
+const attempt={owner,id:'one',field:'details'};
+const lookupCall=['item','a','one'],compareCall=['reconcile','a','one'];
+const lookup='Проверить журнал события',compare='Сверить попытку из журнала без повтора';
+async function uncertain(pending=attempt){
+ const p=await page('api');p.pending=pending;
+ await p.stage().onclick();await p.save().onclick();
+ assert.deepEqual(p.calls,[['stage',...args],['confirm',reply.token]]);
+ assert.equal(p.e.pDetail.hidden,true);
+ p.status=()=>p.e.pBrowseStatus.textContent;
+ p.action=label=>p.e.pBrowse.children.find(b=>!b.hidden&&b.type==='button'&&b.textContent===label);
+ assert.equal(p.status(),unknown+` Нажмите «${lookup}».`);assert.equal(p.action(compare),undefined);
+ return p;
+}
+test('Тема и место: ручная сверка только исходной записи и поля',async()=>{
+ for(const [state,message] of [[null],['unchanged','Исходное событие не изменилось.'],['changed','Исходное событие изменилось.'],
+  ['target-present','Значение поля совпадает с записью в журнале.']]){
+  const pending=state?attempt:{...attempt,field:null};
+  const p=await uncertain(pending),read=p.action(lookup).onclick;
+  await Promise.all([read(),read()]);await read();assert.equal(p.action(lookup),undefined);
+  assert.deepEqual(p.calls.slice(2),[lookupCall]);
+  if(pending.field===null){
+   assert.equal(p.status(),'Для этого события в журнале нет попытки такого изменения. Изменение не подтверждено. Не повторяйте сохранение.');
+  }else{
+   assert.equal(p.status(),'В журнале есть попытка такого изменения. Она могла быть сделана в другой карточке.'+
+    ` Изменение не подтверждено. Не повторяйте сохранение. Нажмите «${compare}».`);
+   const reconcile=p.api.personalDetailsReconcile;
+   p.api.personalDetailsReconcile=(...a)=>({...reconcile(...a),state});
+   const check=p.action(compare).onclick;await Promise.all([check(),check()]);await check();await read();
+   assert.deepEqual(p.calls.slice(2),[lookupCall,compareCall]);
+   assert.equal(p.status(),'Сверена попытка из журнала, не текущий черновик. '+message+' Изменение не подтверждено. Повторной записи не было.');
+  }
+  assert.equal(p.action(compare),undefined);assert.equal(p.e.pSubject.value,'Черновик');assert.equal(p.e.pLocation.value,'Дом');
+ }
+});
+test('Сверка темы и места отвергает весь ответ при дублях или неверных данных',async()=>{
+ const result={owner,state:'changed',verified:false};
+ for(const second of [false,true]){
+  const invalid=second?[null,{...result,verified:true},{...result,state:'source-missing'},{...result,owner:'b@example.invalid'},{...result,extra:true}]:
+   [null,{},{owner,items:{}},{owner,items:[],extra:true},[attempt,attempt],{owner,id:'one'},
+    ...[{owner:'b@example.invalid'},{field:'subject'},{field:'time'},{field:'other'},{id:' '},{id:'two'},{at:9e15},{extra:true}]
+     .map(patch=>({...attempt,...patch}))];
+  for(const value of [undefined,Error(),...invalid]){
+   const p=await uncertain();if(second)await p.action(lookup).onclick();
+   const method=second?'personalDetailsReconcile':'personalItemPending',read=p.api[method];
+   p.api[method]=async(...a)=>{read(...a);if(value instanceof Error)throw value;return value;};
+   await p.action(second?compare:lookup).onclick();assert.equal(p.status(),unavailable);
+   assert.deepEqual(p.calls.slice(2),second?[lookupCall,compareCall]:[lookupCall]);
+   assert.equal(p.action(compare),undefined);assert.equal(p.action(lookup),undefined);
+  }
+ }
+});
+test('Без доступной сверки нет инструкции; потеря метода на любом шаге исключает запрос',async()=>{
+ for(const method of ['personalItemPending','personalDetailsReconcile']){
+  const p=await page('api');await p.stage().onclick();delete p.api[method];await p.save().onclick();
+  assert.equal(p.e.pBrowseStatus.textContent,unknown);
+  assert.ok(!p.e.pBrowse.children.some(b=>!b.hidden&&b.textContent===lookup));
+  for(const second of [false,true]){
+   const q=await uncertain();if(second)await q.action(lookup).onclick();
+   const run=q.action(second?compare:lookup).onclick,calls=q.calls.slice();delete q.api[method];await run();await run();
+   assert.equal(q.status(),unavailable);assert.deepEqual(q.calls,calls);
+  }
+ }
+});
+test('Поздний ответ на каждом шаге сверки не возвращает старую кнопку',async()=>{
+ for(const second of [false,true])for(const leave of [p=>p.open('two'),p=>p.open('one'),p=>p.close(),p=>p.warning('Запрет'),
+  p=>{p.e.owner.value='b';},p=>{p.e.pCandidate.value='two';},p=>{p.e.pDetail.hidden=false;}]){
+  const p=await uncertain(),gate=Promise.withResolvers();if(second)await p.action(lookup).onclick();
+  const method=second?'personalDetailsReconcile':'personalItemPending',read=p.api[method];
+  p.api[method]=(...a)=>{read(...a);return gate.promise;};
+  const run=p.action(second?compare:lookup).onclick,late=run();await leave(p);const text=p.status();
+  gate.resolve(second?{owner,state:'changed',verified:false}:attempt);await late;await run();
+  assert.deepEqual(p.calls.slice(2),second?[lookupCall,compareCall]:[lookupCall]);
+  assert.equal(p.status(),text);assert.equal(p.action(compare),undefined);assert.equal(p.action(lookup),undefined);
+ }
+});
+test('Тема и место без времени: только отказ Confirm со Stale исключает сверку попытки',async()=>{
+ const message='Организатор или Exchange изменил встречу. Откройте её заново.';
+ for(const [error,stale] of [[{code:'Stale'},true],[Error(message),true],[{code:'Uncertain',message},false],
+  [Error(message+'!'),false],[{code:'PreviewExpired'},false],[null,false]]){
+  const p=await page('api');await p.stage().onclick();const save=p.save().onclick;
+  p.confirmed=error?Promise.reject(error):{...verified,get after(){throw {code:'Stale'};}};
+  await save();await save();
+  assert.deepEqual(p.calls,[['stage',...args],['confirm',reply.token]]);assert.deepEqual(p.buttons(),[]);
+  const text=p.e.pBrowseStatus.textContent;
+  if(stale)assert.equal(text,'Данные события устарели. Изменения не отправлены. Обновите список и откройте событие заново.');
+  else assert.equal(text,unknown+` Нажмите «${lookup}».`);
+ }
 });
 test('Потеря ответа: после перезапуска только явный выбор из списка, без повторной записи',async()=>{
  const items=[],p=await page('api',undefined,items);assert.ok(p.stage());await p.stage().onclick();

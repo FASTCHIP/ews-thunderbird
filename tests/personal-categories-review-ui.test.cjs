@@ -5,7 +5,7 @@ const html=fs.readFileSync('xpi/meetings.html','utf8'),js=fs.readFileSync('xpi/m
 const owner='a@example.invalid',revision='a'.repeat(64),before=['А, Б; В','а'],after=['а','А, Б; В'];
 const change={owner,before,after},reply={...change,token:'Exact-T'};
 const args=names=>['a','one',JSON.stringify(before),JSON.stringify(names),revision];
-async function page(adapter=true,journal,missing){
+async function page(adapter=true,journal,missing,filter=''){
  const e={},calls=[],close=[],p={e,calls,result:reply};
  function element(){return {value:'',textContent:'',dataset:{},children:[],append(...nodes){this.children.push(...nodes);},
   replaceChildren(...nodes){this.children=nodes;},focus(){p.focus=this;},addEventListener(){},setAttribute(k,v){this[k]=v;},
@@ -13,7 +13,7 @@ async function page(adapter=true,journal,missing){
  for(const [tag,id] of html.matchAll(/<\w+\b[^>]*\bid="([^"]+)"[^>]*>/g))e[id]={...element(),id,hidden:/\bhidden\b/.test(tag)};
  const box=e.pCategoriesDraft,edit=e.pEditCategories;
  box.append(edit,e.pCheckCategories,e.pCategoriesDiff);e.pBrowse.append(box);
- const document={getElementById:id=>e[id],createElement:element,querySelectorAll:()=>[]};
+ const document=p.document={getElementById:id=>e[id],createElement:element,querySelectorAll:()=>[]};
  const zone={id:'UTC',timeZone:'UTC'},item={owner,revision,categories:before,sensitivity:'Private',subject:'Планы',location:'Зал',busy:'Busy',reminderSet:false,
   startZone:zone,endZone:zone,start:'2030-01-02T10:00:00Z',end:'2030-01-02T11:00:00Z'};
  const editor={stage(...a){calls.push(a);return p.result;},discard(t){calls.push(['discard',t]);}};
@@ -38,13 +38,79 @@ async function page(adapter=true,journal,missing){
   window:{addEventListener(name,fn){if(name==='pagehide')close.push(fn);}},PlannerUI:ui,OrganizerUI:ui,RosterUI:ui};
  await vm.runInNewContext(adapter?js.replace('const personalBrowser=bindPersonalBrowser();',
   'const personalBrowser=bindPersonalBrowser(undefined,undefined,undefined,undefined,undefined,undefined,editor);'):js,context);
- e.owner.value='a';await e.owner.onchange();await e.tabPersonal.onclick();e.pCategories.value='Черновик';await e.pList.onclick();
+ e.owner.value='a';await e.owner.onchange();await e.tabPersonal.onclick();if(!filter)e.pCategories.value='Черновик';await e.pList.onclick();
+ if(filter){e.pSearch.value=filter;e.pSearch.oninput();}
  const open=async id=>{e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();};await open('one');
  const choose=value=>{edit.value=value;edit.oninput();};if(missing!=='personalCategoriesCheck')choose(after.join('\n'));
  const buttons=()=>box.children.filter(n=>!n.hidden&&n.type==='button'&&n!==e.pCheckCategories);
  return Object.assign(p,{open,choose,buttons,close:()=>close.forEach(fn=>fn()),text:()=>e.pCategoriesDiff.textContent,
   warning:writeWarning=>context.applyWriteMode({writeWarning}),save:()=>buttons().find(n=>n.textContent==='Сохранить категории'),
   stage:()=>buttons().find(n=>/^Подготовить/.test(n.textContent)),back:()=>buttons().find(n=>n.textContent==='Назад')});
+}
+const filter=' Без ',edited=()=>page('confirm',undefined,undefined,filter);
+const local=(e,id)=>e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id===id&&!n.hidden);
+const rawCategories=after.join('\n'),stageCall=args(after);
+function retained(e,raw){
+ assert.deepEqual([e.owner.value,e.personalForm.hidden,e.pDetail.hidden,e.pSearch.value,e.pCandidate.value],['a',false,false,filter,'one']);
+ assert.equal(e.pEditCategories.value,raw);
+}
+function closed(e){
+ assert.ok(e.switchNotice.hidden);for(const id of ['pDescriptionStay','pDescriptionDrop'])assert.equal(local(e,id),undefined);
+}
+function question(e,to){
+ const external=to==='вкладка'||to==='ящик';
+ const stay=external?e.switchStay:local(e,'pDescriptionStay'),drop=external?e.switchConfirm:local(e,'pDescriptionDrop');
+ assert.ok(stay&&drop&&(!external||!e.switchNotice.hidden),'Нет вопроса о потере категорий');
+ for(const b of [stay,drop])assert.ok(!b.disabled&&!b.hidden&&typeof b.onclick==='function');
+ if(external){
+  assert.equal(e.switchText.textContent,`При смене ${to==='ящик'?'почтового ящика':'вкладки'} несохранённые изменения карточки будут потеряны. Черновик создания события сохранится отдельно, только в памяти этой страницы.`);
+  assert.equal(drop.textContent,'Отбросить изменения карточки и переключиться');
+ }else{
+  assert.equal(local(e,'pDescriptionWarning').textContent,`Несохранённые изменения категорий будут потеряны. ${to==='список'?'Обновить список':'Изменить выбор записи'}?`);
+  assert.equal(drop.textContent,'Отбросить изменения и продолжить');
+ }
+ return {stay:stay.onclick,drop:drop.onclick};
+}
+function left(e,to){
+ closed(e);assert.equal(e.pDetail.hidden,true);assert.equal(e.personalForm.hidden,to==='вкладка');
+ if(to==='вкладка')assert.equal(e.newForm.hidden,false);
+ else{assert.equal(e.pCandidate.value,'');assert.equal(e.pBrowseStatus.textContent,'Выберите запись для проверки.');}
+}
+for(const to of ['список','вкладка']){
+ const go=e=>to==='список'?e.pList.onclick():e.tabNew.onclick();
+ async function ask(e,raw=rawCategories){
+  retained(e,raw);await go(e);const q=question(e,to);retained(e,raw);return q;
+ }
+ for(const raw of ['',rawCategories])test(`${to}: только ${raw?'перестановка':'очистка'} категорий, остаться и затем уйти до обзора`,async()=>{
+  const p=await edited(),{e}=p;p.choose(raw);
+  await (await ask(e,raw)).stay();closed(e);retained(e,raw);
+  await (await ask(e,raw)).drop();left(e,to);assert.deepEqual(p.calls,[]);
+ });
+ test(`${to}: подмена категорий без события отменяет согласие`,async()=>{
+  const p=await edited(),{e}=p,q=await ask(e);e.pEditCategories.value='б\nА, Б; В';await q.drop();
+  retained(e,'б\nА, Б; В');assert.deepEqual(p.calls,[]);
+ });
+ for(const stay of [true,false])test(`${to}: обзор категорий, ${stay?'остаться':'явно уйти'}`,async()=>{
+  const p=await edited(),{e}=p;await p.stage().onclick();assert.ok(p.save());
+  const save=p.save().onclick,summary=p.text(),q=await ask(e);assert.deepEqual(p.calls,[stageCall]);
+  if(stay){
+   await q.stay();closed(e);retained(e,rawCategories);assert.equal(p.text(),summary);assert.ok(!p.save().disabled);
+   assert.deepEqual(p.calls,[stageCall]);
+  }else{
+   await q.drop();left(e,to);await save();assert.deepEqual(p.calls,[stageCall,['discard','Exact-T']]);
+  }
+ });
+ test(`${to}: поздний Stage категорий после «Остаться» и новый обзор`,async()=>{
+  const p=await edited(),{e}=p,gate=Promise.withResolvers();p.result=gate.promise;
+  const pending=p.stage().onclick();assert.deepEqual(p.calls,[stageCall]);await (await ask(e)).stay();
+  gate.resolve(reply);await pending;closed(e);retained(e,rawCategories);assert.equal(p.save(),undefined);assert.equal(p.text(),'');
+  assert.deepEqual(p.calls,[stageCall,['discard','Exact-T']]);p.result={...reply,token:'New'};
+  assert.ok(!p.stage().disabled);await p.stage().onclick();assert.ok(p.save());
+  assert.deepEqual(p.calls,[stageCall,['discard','Exact-T'],stageCall]);
+ });
+ test(`${to}: возврат исходных категорий без вопроса`,async()=>{
+  const p=await edited();p.choose(before.join('\n'));retained(p.e,before.join('\n'));await go(p.e);left(p.e,to);assert.deepEqual(p.calls,[]);
+ });
 }
 test('Штатная страница без API записи предлагает только сверку',async()=>{
  const p=await page(false);await p.e.pCheckCategories.onclick();assert.deepEqual(p.calls,[['сверка',...args(after)]]);
@@ -61,7 +127,15 @@ test('Замена и очистка без записи, фокус, двойн
  assert.deepEqual(p.calls,[args(after),['discard','Exact-T'],args([]),['discard','New']]);assert.equal(p.e.pCategories.value,'Черновик');
 });
 test('Смена карточки, ящика, выбора и закрытие отзывают даже поздний токен',async()=>{
- for(const action of [p=>p.close(),p=>p.open('two'),p=>{p.e.owner.value='b';return p.e.owner.onchange();},p=>{p.choose('');p.choose(after.join('\n'));}]){
+ const open=async({e})=>{
+  e.pCandidate.value='two';await e.pCandidate.onchange();const q=question(e,'выбор');assert.equal(e.pCandidate.value,'one');
+  await q.drop();assert.equal(e.pCandidate.value,'two');await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);
+ };
+ const switchOwner=async({e})=>{
+  e.owner.value='b';await e.owner.onchange();const q=question(e,'ящик');assert.equal(e.owner.value,'a');
+  await q.drop();assert.equal(e.owner.value,'b');
+ };
+ for(const action of [p=>p.close(),open,switchOwner,p=>{p.choose('');p.choose(after.join('\n'));}]){
   for(const late of [false,true]){
    const p=await page();let finish;if(late)p.result=new Promise(r=>{finish=r;});
    const run=p.stage().onclick,first=run();if(!late)await first;await action(p);finish?.(reply);await first;await run();
@@ -178,4 +252,43 @@ test('Позднее подтверждение не подменяет сост
  const p=await page('confirm'),gate=Promise.withResolvers();p.confirmed=gate.promise;await p.stage().onclick();
  const first=p.save().onclick();await p.open('two');const status=p.e.pBrowseStatus.textContent;gate.resolve(verified);await first;
  assert.equal(p.e.pBrowseStatus.textContent,status);assert.deepEqual(p.calls,[args(after),['confirm','Exact-T']]);
+});
+test('Сброс категорий после отмены перехода и завершения сверки в фоне',async()=>{
+ const p=await page(false,[]),{e}=p,button=()=>p.buttons().find(b=>b.textContent==='Вернуть исходные категории');
+ const stale=button().onclick;
+ await e.tabNew.onclick();assert.ok(!e.switchNotice.hidden&&button().disabled);
+ await stale();assert.equal(e.pEditCategories.value,rawCategories);
+ await e.tabPersonal.onclick();assert.ok(e.switchNotice.hidden&&!button().disabled);
+ await stale();assert.equal(e.pEditCategories.value,rawCategories);
+ const check=e.pCheckCategories.onclick();assert.ok(button().disabled);
+ p.document.hidden=true;await check;await button().onclick();assert.equal(e.pEditCategories.value,rawCategories);
+ p.document.hidden=false;assert.ok(!button().disabled);await button().onclick();
+ assert.equal(e.pEditCategories.value,before.join('\n'));assert.equal(p.focus,e.pEditCategories);
+ assert.deepEqual(p.calls,[['сверка',...stageCall]]);
+});
+test('Штатный сброс категорий: порядок, повторный ввод и защита обзора',async()=>{
+ const p=await page(false,[]),{e}=p,box=e.pCategoriesDraft,label='Вернуть исходные категории';
+ const resets=()=>box.children.filter(b=>b.textContent===label&&!b.hidden&&!b.disabled);
+ function reset(){
+  assert.ok(!box.hidden&&!box.disabled);assert.equal(resets().length,1,label);
+  const [b]=resets();assert.equal(b.type,'button');assert.equal(b['aria-describedby'],'pEditCategoriesHint');
+  assert.equal(typeof b.onclick,'function');return b.onclick;
+ }
+ function original(){
+  assert.equal(e.pEditCategories.value,'А, Б; В\nа');assert.equal(p.text(),'');assert.deepEqual(resets(),[]);
+  assert.equal(e.pCategories.value,'Черновик');
+ }
+ reset();await e.pCheckCategories.onclick();assert.match(p.text(),/Было:.*Стало:/s);
+ const checked=[['сверка',...stageCall]],old=reset();assert.deepEqual(p.calls,checked);
+ await old();original();assert.deepEqual(p.calls,checked);
+ p.choose(rawCategories);await old();assert.equal(e.pEditCategories.value,rawCategories);assert.deepEqual(p.calls,checked);
+ const stale=reset(),gate=Promise.withResolvers();p.result=gate.promise;assert.ok(!p.stage().disabled);
+ const pending=p.stage().onclick(),staged=[...checked,stageCall];assert.deepEqual(p.calls,staged);
+ assert.deepEqual(resets(),[]);await stale();assert.equal(e.pEditCategories.value,rawCategories);
+ gate.resolve(reply);await pending;assert.deepEqual(resets(),[]);
+ const summary=p.text(),save=p.save(),back=p.back(),run=save.onclick;assert.match(summary,/Было:.*Стало:/s);
+ await stale();assert.equal(p.text(),summary);assert.equal(e.pEditCategories.value,rawCategories);
+ assert.equal(p.save(),save);assert.equal(p.back(),back);assert.ok(!save.disabled&&!back.disabled);assert.deepEqual(p.calls,staged);
+ await back.onclick();const discarded=[...staged,['discard','Exact-T']];assert.deepEqual(p.calls,discarded);
+ assert.equal(e.pEditCategories.value,rawCategories);await reset()();original();await run();original();assert.deepEqual(p.calls,discarded);
 });

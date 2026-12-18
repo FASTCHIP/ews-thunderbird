@@ -45,6 +45,19 @@ async function editable(methods={}){
  }
  return {...p,stages,buttons,restore:()=>p.box().children.find(n=>n.tag==='button'&&/вернуть исходные даты/i.test(n.textContent))};
 }
+function localChoice(e,id){
+ return e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id===id&&!n.hidden);
+}
+test('Только последний включённый день: список не теряет правку без согласия',async()=>{
+ const p=await editable(),{e}=p,c=p.controls();
+ assert.deepEqual([e.pNewSubject.value,e.pNewLocation.value],['Дни','Зал']);
+ c.last.value='2032-03-02';c.last.onchange();await e.pList.onclick();
+ assert.equal(e.pDetail.hidden,false,'Список закрыл карточку без согласия');
+ await localChoice(e,'pDescriptionStay').onclick();
+ assert.equal(p.controls().last.value,'2032-03-02');
+ await e.pList.onclick();await localChoice(e,'pDescriptionDrop').onclick();
+ assert.equal(e.pDetail.hidden,true);assert.deepEqual(p.effects,[]);
+});
 test('Правка любой даты блокирует обе подготовки, возврат без записи разрешает каждую',async()=>{
  for(const field of ['subject','location']){
   const p=await editable(),c=p.controls(),buttons=p.buttons(),saved=buttons.map(b=>b.onclick);
@@ -74,7 +87,11 @@ test('Сброс отменяет сверку, старые кнопки не �
  const c=p.controls(),saved=p.buttons().map(b=>b.onclick);c.edit();const pending=c.check(),reset=p.restore().onclick;
  reset();finish(result);await pending;assert.equal(c.text(),'');assert.ok(!c.button.disabled);
  assert.equal(c.first.value,before.start);assert.equal(c.last.value,'2032-02-29');
- c.edit();await p.e.pOpen.onclick();const fresh=p.controls(),buttons=p.buttons();fresh.edit();reset();
+ c.edit();await p.e.pOpen.onclick();
+ const drop=p.e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id==='pDescriptionDrop');
+ assert.ok(drop&&!drop.disabled);assert.equal(c.first.value,after.start);assert.equal(p.e.pNewSubject.value,'Встреча');
+ await drop.onclick();assert.equal(p.e.pNewSubject.value,'Дни');assert.equal(p.e.pNewLocation.value,'Зал');
+ const fresh=p.controls(),buttons=p.buttons();assert.notEqual(fresh.first,c.first);fresh.edit();reset();
  assert.equal(fresh.first.value,after.start);assert.ok(buttons.every(b=>b.disabled));
  p.restore().onclick();assert.ok(buttons.every(b=>!b.disabled));
  for(const click of saved)await click();assert.deepEqual(p.stages,[]);
@@ -128,14 +145,94 @@ test('Повтор, правка и старый ответ при возвра�
  c.edit('2032-05-01');c.edit();const fresh=c.check();queue[1](result);await fresh;assert.match(c.text(),/После:/);
  queue[0](null);await old;assert.match(c.text(),/После:/);c.first.oninput();assert.equal(c.text(),'');
 });
+async function moveReview(first,last,mixed=false){
+ const moves=[],p=await editable({
+  personalDeleteStage(){moves.push(['stage']);return {owner,subject:'Дни',allDay:true,...before,token:'review'};},
+  personalDeleteDiscard:t=>moves.push(['discard',t]),
+  personalDeleteConfirm(...args){moves.push(['confirm',...args]);return {owner,state:'acknowledged',verified:false};}
+ });
+ const {e}=p,c=p.controls();
+ if(mixed){e.pNewSubject.value='Встреча';e.pNewSubject.oninput();}
+ if(first!==before.start){c.first.value=first;c.first.oninput();}
+ c.last.value=last;c.last.onchange();
+ function action(text){
+  const button=e.pBrowse.children.find(n=>!n.hidden&&n.textContent===text);
+  assert.ok(button&&!button.disabled,text);return button.onclick;
+ }
+ function preserved(){
+  const live=p.controls();assert.deepEqual([live.first.value,live.last.value],[first,last]);
+  assert.equal(e.pNewSubject.value,mixed?'Встреча':'Дни');
+  assert.deepEqual(p.calls,[]);assert.deepEqual(p.effects,[]);assert.deepEqual(p.stages,[]);
+ }
+ await action('Предпросмотр перемещения в «Удалённые»')();
+ async function prompt(){
+  const move=action('Переместить в «Удалённые»');await move();
+  assert.deepEqual(moves,[['stage']],'До согласия нельзя отправлять Confirm или сбрасывать токен');
+  const warning=localChoice(e,'pMoveWarning'),stay=localChoice(e,'pMoveStay'),drop=localChoice(e,'pMoveDrop');
+  assert.equal(warning?.textContent,`Несохранённые изменения ${mixed?'темы и дат':'дат'} будут потеряны. Переместить событие в „Удалённые“?`);
+  assert.equal(stay?.textContent,'Остаться');assert.equal(drop?.textContent,'Отбросить изменения и переместить');
+  assert.ok(!stay.disabled&&!drop.disabled);return {move,stay:stay.onclick,drop:drop.onclick};
+ }
+ return {e,moves,preserved,prompt,action,controls:p.controls};
+}
+for(const [name,first,last,mixed] of [
+ ['обе даты',after.start,after.end,false],['очищена только последняя дата',before.start,'',false],
+ ['тема и даты',after.start,after.end,true]
+])test(`Согласие на перемещение: ${name}`,async()=>{
+ const p=await moveReview(first,last,mixed),old=await p.prompt();
+ await old.stay();p.preserved();assert.equal(localChoice(p.e,'pMoveWarning'),undefined);
+ assert.deepEqual(p.moves,[['stage']]);
+ const fresh=await p.prompt();await old.drop();await old.stay();assert.deepEqual(p.moves,[['stage']]);
+ assert.equal(localChoice(p.e,'pMoveDrop')?.onclick,fresh.drop);
+ const pending=fresh.drop();await fresh.drop();await pending;
+ assert.deepEqual(p.moves,[['stage'],['confirm','review']]);
+ await fresh.move();await fresh.drop();
+ assert.deepEqual(p.moves,[['stage'],['confirm','review']]);
+});
+for(const field of ['first','last'])test(`Подмена даты ${field} без события отменяет согласие на перемещение`,async()=>{
+ const p=await moveReview(after.start,''),{drop}=await p.prompt();
+ p.controls()[field].value=field==='first'?'2032-03-13':after.end;
+ await drop();await drop();assert.ok(!p.moves.some(([method])=>method==='confirm'));
+});
+for(const leave of ['Назад','Список'])test(`${leave} при запросе согласия: старые обработчики не перемещают событие`,async()=>{
+ const p=await moveReview(after.start,''),old=await p.prompt();
+ if(leave==='Назад')await p.action('Назад')();else await p.e.pList.onclick();
+ await old.drop();await old.move();await old.stay();
+ assert.equal(localChoice(p.e,'pMoveWarning'),undefined);
+ if(leave==='Список')await localChoice(p.e,'pDescriptionStay').onclick();
+ await old.move();await old.drop();p.preserved();assert.deepEqual(p.moves,[['stage'],['discard','review']]);
+});
+test('Назад из перемещения и переход к списку не теряют введённые даты',async()=>{
+ for(const leave of [false,true]){
+  const moves=[],p=await editable({personalDeleteDiscard:t=>moves.push(['discard',t]),personalDeleteConfirm:t=>moves.push(['confirm',t])});
+  const {e}=p,c=p.controls();c.edit('2032-03-01',leave?'':'2032-03-03');
+  const action=re=>e.pBrowse.children.find(n=>!n.hidden&&re.test(n.textContent)).onclick;
+  await action(/^Предпросмотр перемещения/)();const move=action(/^Переместить в/);
+  if(leave){
+   await e.pList.onclick();const stay=localChoice(e,'pDescriptionStay');assert.ok(stay);
+   await move();await stay.onclick();
+  }else await action(/^Назад$/)();
+  await move();assert.deepEqual(moves,[['discard','delete']]);
+  const live=p.controls();assert.deepEqual([live.first.value,live.last.value],['2032-03-01',leave?'':'2032-03-03']);
+  await c.check();assert.deepEqual(p.calls,[]);assert.deepEqual(p.effects,[]);
+  await e.pList.onclick();await localChoice(e,'pDescriptionDrop').onclick();assert.equal(e.pDetail.hidden,true);
+ }
+});
 test('Смена контекста, запрет и обзор удаления гасят запрос и старую кнопку',async()=>{
- for(const reset of [p=>p.e.pCandidate.onchange(),p=>p.e.pList.onclick(),p=>p.e.tabNew.onclick(),p=>p.e.pOpen.onclick(),
+ for(const [i,reset] of [p=>p.e.pCandidate.onchange(),p=>p.e.pList.onclick(),p=>p.e.tabNew.onclick(),p=>p.e.pOpen.onclick(),
   p=>p.hide(),p=>{p.warning('Стоп');assert.ok(!p.box());p.warning('');},async p=>{
    await p.e.pBrowse.children.find(n=>/предпросмотр.*удалённые/i.test(n.textContent)).onclick();
    await p.e.pBrowse.children.find(n=>n.textContent==='Назад').onclick();
-  }]){
+  }].entries()){
   let finish,n=0;const p=await page({},{personalDaysCheck(){n++;return new Promise(resolve=>{finish=resolve;});}}),c=p.controls();
-  c.edit();const request=c.check();await reset(p);finish(result);await request;assert.equal(c.text(),'');
+  c.edit();const request=c.check();await reset(p);
+  if(i<4){
+   const drop=i===2?p.e.switchConfirm:localChoice(p.e,'pDescriptionDrop');
+   if(i===2)assert.equal(p.e.switchNotice.hidden,false);
+   assert.ok(drop&&!drop.disabled);await drop.onclick();
+   if(i===3)assert.notEqual(p.controls().first,c.first);else assert.equal(p.e.pDetail.hidden,true);
+  }
+  finish(result);await request;assert.equal(c.text(),'');
   c.check();assert.equal(n,1);
  }
 });

@@ -19,9 +19,9 @@ function applyWriteMode(seen){
  }
  const wasBlocked=meetingWritesBlocked();
  writeWarning=typeof seen?.writeWarning==='string'?seen.writeWarning:'';
+ const notice=$('writeWarning');if(notice){notice.textContent=writeWarning;notice.hidden=!writeWarning;}
  if(wasBlocked!==meetingWritesBlocked())personalBrowser?.refreshWriteMode();
  personalRecovery?.sync();
- const notice=$('writeWarning');if(notice){notice.textContent=writeWarning;notice.hidden=!writeWarning;}
  for(const id of ['previewCreate','pPreview','send'])setWriteButton($(id));
  for(const button of $('verbs')?.querySelectorAll?.('button')||[])setWriteButton(button);
 }
@@ -599,7 +599,27 @@ function personalDescriptionEditor(){
  if(typeof stage!=='function'||typeof discard!=='function')return null;
  return {stage:stage.bind(api),discard:discard.bind(api)};
 }
-function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=personalDeleteEditor(),daysEditor=personalDaysEditor(),busyEditor=personalBusyEditor(),reminderEditor=personalReminderEditor(),sensitivityEditor=personalSensitivityEditor(),categoriesEditor=personalCategoriesEditor(),detailsEditor=personalDetailsEditor(),descriptionEditor=personalDescriptionEditor()){
+function checkSchedulePair(...args){return api.personalSchedulePairCheck(...args);}
+function personalSchedulePairEditor(){
+ if(typeof api.personalSchedulePairStage!=='function'||typeof api.personalSchedulePairDiscard!=='function')return null;
+ // Проверяем методы заново, но для отзыва сохраняем функцию, доступную перед Stage.
+ function bound(method){return typeof method==='function'?method.bind(api):null;}
+ return {
+  get stage(){return bound(api.personalSchedulePairStage);},
+  get discard(){return bound(api.personalSchedulePairDiscard);}
+ };
+}
+function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=personalDeleteEditor(),daysEditor=personalDaysEditor(),busyEditor=personalBusyEditor(),reminderEditor=personalReminderEditor(),sensitivityEditor=personalSensitivityEditor(),categoriesEditor=personalCategoriesEditor(),detailsEditor=personalDetailsEditor(),descriptionEditor=personalDescriptionEditor(),
+ schedulePairCheck=typeof api.personalSchedulePairCheck==='function'?checkSchedulePair:null,schedulePairEditor=nativePairEditor){
+ const pairAvailable=()=>typeof schedulePairCheck==='function'&&
+  (schedulePairCheck!==checkSchedulePair||typeof api.personalSchedulePairCheck==='function');
+ const pairReviewAvailable=()=>typeof schedulePairEditor?.stage==='function'&&
+  typeof schedulePairEditor.discard==='function'&&pairAvailable();
+ const pairWriteAvailable=()=>schedulePairCheck===checkSchedulePair&&schedulePairEditor===nativePairEditor&&
+  pairReviewAvailable()&&typeof api.personalSchedulePairConfirm==='function'&&
+  typeof api.personalSchedulePairReconcile==='function'&&typeof api.personalEditPending==='function';
+ const pairWriteBound=pairWriteAvailable();
+ const pairWritable=()=>pairWriteBound&&pairWriteAvailable()&&!meetingWritesBlocked()&&!$('writeWarning')?.textContent&&!warning;
  const editableDescription=typeof descriptionEditor?.stage==='function'&&typeof descriptionEditor.discard==='function';
  const panel=$('pBrowse'),list=$('pList'),select=$('pCandidate'),open=$('pOpen'),status=$('pBrowseStatus'),detail=$('pDetail');
  const pSearch=$('pSearch'),count=$('pCount'),coverage=$('pCoverage');
@@ -613,6 +633,22 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
  function placeButton(label,description){
   const button=document.createElement('button');button.type='button';button.textContent=label;
   button.setAttribute?.('aria-describedby',description);return button;
+ }
+ let warning=null,textVersion=0;
+ function cancelNavigation(){
+  if(checkingCardSwitch)textVersion++;
+  cancelCardSwitch();dismiss();
+ }
+ function textChanged(){
+  cancelNavigation();schedule?.reset();invalidateDetails();
+ }
+ // В том же наборе полей могут быть открыты и отдельные обзоры.
+ // Пока пользователь решает, оставаться ли, не забираем их токены.
+ function decidingNavigation(){return !!warning||!!pendingSwitch?.checkCard||checkingCardSwitch;}
+ function dismiss(){
+  if(!warning)return;
+  warning.hidden=true;warning.remove?.();warning=null;
+  schedule?.pauseSave(false);
  }
  function showDescription(before,target){
   if(typeof before!=='string'||pageClosed)return;
@@ -636,6 +672,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    check.id='pCheckDescription';
    hint.textContent='Это текстовое представление. Исходный формат не проверен. Сравнение выполняется здесь, сверка проверяет исходный текст в Exchange. Ничего не сохранено.';
   }
+  hint.textContent+=' Сохранение описания недоступно: нельзя гарантировать сохранность исходного форматирования (HTML/RTF) и вложений.';
   const initialHint=hint.textContent;
   box.append(legend,hint,label,edit,compare,reset);
   if(check)box.append(check);
@@ -648,11 +685,11 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   // textarea нормализует переводы строк. Сравнение для блокировки — с видимым исходным
   // значением; для сверки и обзора по-прежнему требуется точный допустимый текст.
   const initialText=edit.value,dirty=()=>edit.value!==initialText;
-  const filter=pSearch.value,form=$('personalForm'),mailbox=$('owner');
-  let warning=null,version=0;
+  const {filter}=target,form=$('personalForm'),mailbox=$('owner');
+  let version=0;
   function switchSnapshot(){
-   dismiss();
    if(request){request=null;remote=false;}
+   if(review&&!review.token)release();
    sync();
    const creation=()=>JSON.stringify([personalFields(),personalDateValues(),personalRecFormState()]);
    const text=edit.value,mark=version,overview=review,token=review?.token,fields=creation();
@@ -662,52 +699,22 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     select.value===id&&pSearch.value===filter&&edit.value===text&&version===mark&&creation()===fields&&
     review===overview&&review?.token===token&&personalMail.get(key)?.toLowerCase()===owner.toLowerCase();
   }
-  function dismiss(){
-   if(!warning)return;
-   warning.hidden=true;warning.remove?.();warning=null;
-  }
-  function navigate(action,proceed){
-   // change и input приходят уже с новым значением. Вернём выбор до target.current().
-   cancelDescriptionSwitch();
-   select.value=id;pSearch.value=filter;
-   dismiss();
-   if(!active())return;
-   if(request){request=null;remote=false;}
-   const text=edit.value,notice=warning=document.createElement('div'),message=document.createElement('p');
-   message.id='pDescriptionWarning';message.setAttribute?.('role','alert');
-   const question=`Несохранённое описание будет потеряно. ${action}?`;
-   message.textContent=question;
-   const stay=placeButton('Остаться',message.id),drop=placeButton('Отбросить описание и продолжить',message.id);
-   stay.id='pDescriptionStay';drop.id='pDescriptionDrop';
-   stay.onclick=()=>{if(warning===notice){dismiss();sync();edit.focus?.();}};
-   drop.onclick=()=>{
-    if(warning!==notice)return;
-    if(drop.disabled||!visible(drop)||!visible(notice)||!visible(message)||message.textContent!==question||
-       !Array.from(panel.children).includes(notice)||!Array.from(notice.children).includes(drop)||
-       !Array.from(notice.children).includes(message))return;
-    dismiss();
-    if(!active()||edit.value!==text||pSearch.value!==filter||document.hidden||form.hidden||
-       $('personalForm')!==form||$('owner')!==mailbox||$('pBrowse')!==panel||$('pDetail')!==detail||
-       $('pCandidate')!==select||$('pSearch')!==pSearch||$('pList')!==list||$('pOpen')!==open)return;
-    return proceed();
-   };
-   notice.append(message,stay,drop);panel.append(notice);sync();stay.focus?.();
-  }
+
   const changed=()=>valid(edit.value)&&dirty();
   const canReview=()=>active()&&optionAvailable(target)&&!loading&&!reconciling&&!otherOptionsDirty()&&fieldsAndDatesClean(target);
   function discard(token){
    if(token)try{Promise.resolve(descriptionEditor.discard(token)).catch(()=>{});}catch{}
   }
   function release(){
-   cancelDescriptionSwitch();
+   cancelCardSwitch();
    const old=review;review=null;
    removeDetailsButton(old?.back);discard(old?.token);result.textContent='';
   }
   function sync(){
-   if(warning&&!active())dismiss();
+   if(warning&&warning!==deleteReview?.notice&&!active())dismiss();
    hint.textContent=initialHint+(dirty()?' Чтобы изменить другие поля или удалить событие, верните исходное описание или нажмите «Сбросить черновик описания».':'');
    // Блокировка формы на время inspect сама по себе не отменяет обзор.
-   if(review&&(edit.value!==review.after||meetingWritesBlocked()||(!checkingDescriptionSwitch&&!canReview())))release();
+   if(review&&(edit.value!==review.after||meetingWritesBlocked()||(!checkingCardSwitch&&!canReview())))release();
    if(editableDescription&&eligible&&!review&&!box.hidden){
     if(!stage){
      const button=stage=placeButton('Подготовить обзор описания',hint.id);
@@ -722,7 +729,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    check.disabled=!!warning||!ready||!!request||!changed();
   }
   const invalidate=()=>{
-   version++;cancelDescriptionSwitch();
+   version++;cancelCardSwitch();
    dismiss();
    request=null;remote=false;result.textContent='';
    if(review)release();
@@ -753,24 +760,24 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(check)check.onclick=async()=>{
    if(warning||pendingSwitch||request||!available()||!changed())return;
    const after=edit.value,mark={};
-   request=mark;remote=true;result.textContent='';sync();
+   request=mark;remote=true;result.textContent='';sync();syncOptionResets();
    let matched=false;
    try{matched=matchesChange(owner,before,await api.personalDescriptionCheck(key,id,before,after,revision),after);}catch{}
    if(request!==mark)return;
-   request=null;sync();
+   request=null;sync();syncOptionResets();
    if(!remote||edit.value!==after)return;
    result.textContent=matched?`Описание сверено. Исходный формат не проверен.\n${difference(after)}\nНичего не сохранено.`:
     'Не удалось сверить описание. Ничего не сохранено.';
   };
   async function prepare(){
    if(warning||request||review||reviewBusy()||!changed()||!canReview())return;
-   cancelDescriptionSwitch();
+   cancelCardSwitch();
    const after=edit.value,mark=review={after};
    removeDetailsButton(stage);stage=null;remote=false;result.textContent='';syncReconcile();
    const live=()=>review===mark&&canReview()&&edit.value===after;
    let token;
    try{
-    const response=await descriptionEditor.stage(key,id,before,after,revision);
+    const response=await runStage(()=>descriptionEditor.stage(key,id,before,after,revision),live);
     token=stageToken(response);
     if(!live()||!matchesChange(owner,before,response,after,'token'))throw Error();
    }catch{
@@ -780,13 +787,13 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     if(failed)result.textContent='Не удалось подготовить обзор описания. Ничего не сохранено.';
     return;
    }
-   cancelDescriptionSwitch();mark.token=token;
+   cancelCardSwitch();mark.token=token;
    result.textContent=`Обзор описания. Исходный формат не проверен.\n${difference(after)}\nНичего не сохранено.`;
-   const back=mark.back=placeButton('Назад',result.id);
+   const back=mark.back=placeButton('Назад',hint.id+' '+result.id);
    back.onclick=()=>{if(review===mark){invalidate();edit.focus?.();}};
    box.append(back);if(!warning)back.focus?.();
   }
-  return {box,sync,dirty,navigate,switchSnapshot,get reviewing(){return !!review;},syncInput(){
+  return {box,edit,active,sync,dirty,switchSnapshot,get checking(){return !!request;},get reviewing(){return !!review;},syncInput(){
    edit.disabled=reset.disabled=confirming||!!target.days?.reviewing||(!review&&reviewBusy());
   },clear(){
    dismiss();box.hidden=edit.disabled=true;edit.value='';request=null;remote=false;release();removeDetailsButton(stage);stage=null;
@@ -826,8 +833,8 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   const report=text=>{placeDiff.textContent=text+' Изменения НЕ сохранены.';};
   function changed(){
    if(!current()||place.oninput!==changed)return;
-   schedule?.reset();invalidateDetails();edit++;placeDiff.textContent='';place.disabled=erase.checked;
-   if(categoriesReview||editableDetails||editableDescription)syncReconcile();
+   textChanged();edit++;placeDiff.textContent='';place.disabled=erase.checked;
+   if(refreshPlace||categoriesReview||editableDetails||editableDescription)syncReconcile();
    card?.days?.textChanged?.();
    if(placeToken||preparingPlace)refreshPlace();
   }
@@ -837,13 +844,14 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     return report('Укажите место в одну строку длиной до 255 символов или отметьте «Очистить место».');
    if(after===before.trim())return report('Место не изменилось.');
    const mark=++edit,live=()=>active()&&edit===mark&&raw===place.value&&clear===erase.checked;
-   return {after,live,comparison:`До: ${before||'не указано'} → После: ${clear?'очистить':after}.`};
+   return {after,live,comparison:`До: ${before?`«${before}»`:'не указано'} → После: ${clear?'очистить':`«${after}»`}.`};
   }
   async function compare(){
-   if(checkingPlace||placeToken||preparingPlace||schedule?.reviewing||!active())return;
+   if(decidingNavigation()||checkingPlace||placeToken||preparingPlace||schedule?.reviewing||!active())return;
    const change=validated();if(!change)return;
-   const {after,live,comparison}=change;
-   checkingPlace=checkPlace.disabled=true;placeDiff.textContent='';
+   const {after,comparison}=change,version=textVersion;
+   const live=()=>version===textVersion&&change.live();
+   checkingPlace=checkPlace.disabled=true;placeDiff.textContent='';syncOptionResets();
    try{
     const result=await api.personalLocationPreview(key,id,before,after,revision);
     if(!live())return;
@@ -862,36 +870,36 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     const stage=placeButton('Подготовить сохранение места','pLocationHint');
     placeStage=stage;placeActions.replaceChildren(stage);
     stage.onclick=()=>{if(stage===placeStage)return prepare(stage);};
-    status.textContent='Личное событие проверено по данным Exchange. Каждое изменение сохраняется отдельно.';
+    status.textContent='Личное событие проверено по данным Exchange. Место можно сохранить отдельно после обзора.';
    }else status.textContent='Личное событие проверено по данным Exchange. Только просмотр.';
    syncReconcile();
   };
   async function prepare(stage){
-   if(!active()||meetingWritesBlocked()||reviewBusy()||reconciling||confirming||card?.days?.dirty()||optionsDirty())return;
+   if(decidingNavigation()||!active()||meetingWritesBlocked()||reviewBusy()||reconciling||confirming||card?.days?.dirty()||optionsDirty())return;
    const change=validated();if(!change)return;
    const {after,comparison}=change;
    const live=()=>stage===placeStage&&!meetingWritesBlocked()&&change.live();
+   const version=textVersion;
    preparingPlace=stage;syncReconcile();placeDiff.textContent='Готовим обзор…';
    let token;
    try{
-    const result=await api.personalLocationStage(key,id,before,after,revision);
+    const result=await runStage(()=>api.personalLocationStage(key,id,before,after,revision),()=>version===textVersion&&live()&&!descriptionDirty());
     token=stageToken(result);
-    if(!live()||descriptionDirty()||!matchesChange(owner,before,result,after,'token'))throw Error();
+    if(version!==textVersion||!live()||descriptionDirty()||!matchesChange(owner,before,result,after,'token'))throw Error();
     placeToken=token;
-   }catch{
+   }catch(error){
     discardPlace(token);
-    if(live())placeDiff.textContent='Не удалось подготовить сохранение места. Откройте событие заново.';
+    if(live())placeDiff.textContent=version!==textVersion?'':error===stageRefused?notSent:'Не удалось подготовить сохранение места. Откройте событие заново.';
     return;
    }finally{if(preparingPlace===stage)preparingPlace=null;syncReconcile();}
    const save=placeButton('Сохранить место','pLocationDiff'),back=placeButton('Назад','pLocationDiff');
    placeDiff.textContent=`Ящик: ${owner} · ${comparison} Без приглашений и без изменения темы. Изменения ещё не сохранены.`;
    placeActions.replaceChildren(save,back);
    back.onclick=()=>{if(live()){changed();(erase.checked?erase:place).focus?.();}};
-   save.onclick=async()=>{
-    if(!live()||placeToken!==token||confirming||reconciling||optionsDirty())return;
+   bindPartial('место',placeActions,placeDiff,save,back,()=>live()&&placeToken===token,()=>{
     placeToken=null;
-    await confirmChange(current,'место',()=>api.personalLocationConfirm(token),result=>matchesChange(owner,before,result,after,'verified'));
-   };
+    return confirmChange(current,'место',()=>api.personalLocationConfirm(token),result=>matchesChange(owner,before,result,after,'verified'));
+   });
    back.focus?.();
   }
   refreshPlace();
@@ -919,6 +927,8 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   for(const button of [old?.save,old?.back,busyStage])if(button){button.hidden=true;button.onclick=null;button.remove?.();}
   busyStage=null;discardBusy(old?.token);
  }
+ // Во время inspect селектор временно указывает на другой ящик.
+ function holdOptions(){return checkingCardSwitch&&card&&!pageClosed&&!meetingWritesBlocked();}
  function optionAvailable(target){
   return target&&target===card&&target.current()&&!target.submitted&&!pageClosed&&!panel.hidden&&!detail.hidden&&
    !meetingWritesBlocked()&&!confirming&&typeof target.revision==='string'&&/^[0-9a-f]{64}$/.test(target.revision)&&
@@ -998,7 +1008,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    const send=stage&&typeof detailsEditor.confirm==='function'?detailsEditor.confirm:null;
    const active=()=>available()&&!detailsBlocked()&&(stage?detailsClean(target)&&(!send||
     detailsEditor.confirm===send&&detailsView()&&(!detailsStage||visible(detailsStage)&&contains(placeBox,detailsStage))):checkDetails.onclick===compare);
-   if(detailsRequest||detailsReview||checkDetails.disabled||!active())return;
+   if(decidingNavigation()||detailsRequest||detailsReview||checkDetails.disabled||!active())return;
    const newSubject=subject.value,raw=place.value,clear=erase.checked,newLocation=clear?'':raw;
    if(!validDetail(newSubject)||!validDetail(newLocation,clear)){
     detailsDiff.textContent='Укажите тему и место без пробелов по краям, до 255 символов в одну строку. Для очистки отметьте «Очистить место». Ничего не сохранено.';return;
@@ -1010,11 +1020,11 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    const live=request.live=()=>(stage?detailsReview:detailsRequest)===request&&active()&&subject.value===newSubject&&place.value===raw&&erase.checked===clear;
    checkDetails.disabled=true;detailsDiff.textContent='';
    if(detailsStage)detailsStage.disabled=true;
-   if(stage){detailsReview=request;syncReconcile();}
+   if(stage){detailsReview=request;syncReconcile();}else syncOptionResets();
    let token;
    try{
     const args=[key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision];
-    const result=await (stage?detailsEditor.stage(...args):api.personalDetailsCheck(...args));
+    const result=await (stage?runStage(()=>detailsEditor.stage(...args),live):api.personalDetailsCheck(...args));
     if(stage)token=stageToken(result);
     if(!live())throw Error();
     const matches=(value,extra)=>exactFields(value,['owner','before','after',...extra])&&value.owner===owner&&
@@ -1027,7 +1037,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
      const back=request.back=placeButton('Назад','pDetailsDiff');
      function goBack(){
       if(detailsReview!==request)return;
-      invalidateDetails();syncReconcile();detailsStage?.focus?.();
+      cancelNavigation();invalidateDetails();syncReconcile();detailsStage?.focus?.();
      }
      back.onclick=goBack;
      if(send){
@@ -1035,15 +1045,17 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
       const validButton=(button,text,handler)=>Array.from(placeBox.children).includes(button)&&visible(button)&&
        button.onclick===handler&&!button.disabled&&button.type==='button'&&button.textContent===text&&!button.children.length&&
        (button.getAttribute?button.getAttribute('aria-describedby'):button['aria-describedby'])==='pDetailsDiff';
-      save.onclick=async function confirm(){
-       if(detailsReview!==request||!request.token)return;
+      bindPartial('тему и место',placeBox,detailsDiff,save,back,confirm=>{
+       if(detailsReview!==request||request.token!==token)return false;
        if(!live()||!checkDetails.disabled||detailsDiff.textContent!==summary||detailsDiff.children.length||
           !validButton(save,label,confirm)||!validButton(back,'Назад',goBack)){
         invalidateDetails();detailsDiff.textContent='Обзор устарел. Ничего не сохранено.';syncReconcile();return;
        }
+       return true;
+      },()=>{
        request.token=null;target.submitted=true;
-       await confirmChange(()=>sameOptionView(target),'тему и место',()=>send.call(detailsEditor,token),value=>matches(value,['verified']));
-      };
+       return confirmChange(()=>sameOptionView(target),'тему и место',()=>send.call(detailsEditor,token),value=>matches(value,['verified']));
+      });
       placeBox.append(save);
      }
      placeBox.append(back);request.token=token;back.focus?.();
@@ -1053,7 +1065,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     if(live())detailsDiff.textContent=stage?'Не удалось подготовить обзор темы и места. Ничего не сохранено.':'Не удалось сверить тему и место. Ничего не сохранено.';
     if(detailsReview===request)detailsReview=null;
    }finally{
-    if(detailsRequest===request){detailsRequest=null;if(stage)syncReconcile();else syncDetails();}
+    if(detailsRequest===request){detailsRequest=null;if(stage)syncReconcile();else{syncDetails();syncOptionResets();}}
    }
   }
  }
@@ -1069,8 +1081,20 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   for(const button of [old?.save,old?.back,reminderStage])if(button){button.hidden=true;button.onclick=null;button.remove?.();}
   reminderStage=null;discardReminder(old?.token);
  }
+ // Только явная «Отмена» штатно закрывает редактор темы, оставляя карточку открытой.
+ function subjectBound(target){
+  if(!target.subjectInput)return !target.subjectCancelled;
+  return card===target&&$('pSubjectDraft')===draft&&$('pNewSubject')===subject&&
+   draft.isConnected!==false&&subject.isConnected!==false&&(!panel.contains||panel.contains(draft))&&
+   (!draft.contains||draft.contains(subject))&&(target.subjectCancelled?
+    draft.hidden&&subject.oninput===null&&subject.value==='':
+    visible(draft)&&visible(subject)&&subject.oninput===target.subjectInput);
+ }
+ function subjectClean(target){
+  return subjectBound(target)&&(target.subjectCancelled||subject?.value===target.initialSubject);
+ }
  function fieldsAndDatesClean(target){
-  return target.neighbours.every(([name,node,value])=>$(name)===node&&node?.value===value)&&
+  return subjectClean(target)&&target.neighbours.every(([name,node,value])=>$(name)===node&&(name==='pNewSubject'||node?.value===value))&&
    $('pClearLocation')===erase&&!erase?.checked&&!target.days?.dirty();
  }
  function textAndDatesClean(target){return !descriptionDirty()&&!categoriesDirty()&&fieldsAndDatesClean(target);}
@@ -1134,6 +1158,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(!categoriesBox||!editCategories||!checkCategories||!categoriesDiff)return;
   const target=card;
   const available=()=>optionAvailable(target)&&target.beforeCategories&&typeof api.personalCategoriesCheck==='function';
+  if(holdOptions()){categoriesBox.disabled=true;return;}
   if(!available()){
    resetCategoriesReview();categoriesBox.hidden=true;
    editCategories.oninput=editCategories.onchange=checkCategories.onclick=null;
@@ -1157,7 +1182,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    let previous=editCategories.value;
    editCategories.oninput=editCategories.onchange=function changed(){
     if(editCategories.oninput!==changed||previous===editCategories.value)return;
-    previous=editCategories.value;
+    cancelNavigation();previous=editCategories.value;
     resetCategoriesReview();target.days?.textChanged();syncReconcile();
    };
    checkCategories.onclick=()=>requestChange(null);
@@ -1176,7 +1201,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
      (review?stage.hidden&&stage.disabled&&stage.isConnected!==false:visible(stage))&&[stage,checkCategories,categoriesDiff].every(inBox)&&
      (categoriesBox.contains?categoriesBox.contains(editCategories):inBox(editCategories))&&
      !busy&&!loading&&!pending&&!reconciling&&!nonCategoryReviewBusy());
-   if(!active()||checkCategories.disabled||categoriesRequest||categoriesReview)return;
+   if(decidingNavigation()||!active()||checkCategories.disabled||categoriesRequest||categoriesReview)return;
    if(stage&&!clean()){
     categoriesDiff.textContent='Сначала верните исходные значения других полей. Ничего не сохранено.';return;
    }
@@ -1189,21 +1214,22 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     JSON.stringify(categoryList(result.before))===expected&&JSON.stringify(categoryList(result.after))===next;
    const request=categoriesRequest={raw};
    if(stage)categoriesReview=request;
-   const syncRequest=stage?syncReconcile:syncCategories;
+   const syncRequest=stage?syncReconcile:()=>{syncCategories();syncOptionResets();};
    categoriesDiff.textContent='';syncRequest();
-   let matched=false,token;
+   let matched=false,token,refused=false;
    try{
     const args=[key,id,expected,next,revision];
-    const result=await (stage?categoriesEditor.stage(...args):api.personalCategoriesCheck(...args));
+    const result=await (stage?runStage(()=>categoriesEditor.stage(...args),
+     ()=>categoriesRequest===request&&active()&&editCategories.value===raw&&clean()):api.personalCategoriesCheck(...args));
     if(stage)token=stageToken(result);
     matched=matches(result,stage?['token']:[]);
-   }catch{}
+   }catch(error){refused=error===stageRefused;}
    if(categoriesRequest!==request){discardCategories(token);return;}
    categoriesRequest=null;
    const live=active()&&editCategories.value===raw&&(!stage||clean());
    if(!live||!matched){
     if(stage){resetCategoriesReview();discardCategories(token);}
-    if(live)categoriesDiff.textContent='Не удалось сверить категории. Откройте событие заново. Ничего не сохранено.';
+    if(live)categoriesDiff.textContent=refused?notSent:'Не удалось сверить категории. Откройте событие заново. Ничего не сохранено.';
    }else{
     const summary=`Ящик: ${owner}\nБыло:${categorySummary(before,'категорий нет')}\nСтало:${categorySummary(after,'убрать все категории')}\nНичего не сохранено.`;
     categoriesDiff.textContent=summary;
@@ -1221,7 +1247,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
        button.type==='button'&&button.textContent===text&&!button.children.length&&
        (button.getAttribute?button.getAttribute('aria-describedby'):button['aria-describedby'])==='pCategoriesDiff';
       save.onclick=async function confirm(){
-       if(categoriesReview!==request||!request.token)return;
+       if(decidingNavigation()||categoriesReview!==request||!request.token)return;
        if(!active(true)||!clean()||editCategories.value!==raw||!checkCategories.disabled||
           categoriesDiff.textContent!==summary||categoriesDiff.children.length||
           !validButton(save,label,confirm)||!validButton(back,'Назад',goBack)){
@@ -1242,6 +1268,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(!sensitivityBox||!editSensitivity||!checkSensitivity||!sensitivityDiff)return;
   const target=card;
   const available=()=>optionAvailable(target)&&knownSensitivity(target.beforeSensitivity)&&typeof api.personalSensitivityCheck==='function';
+  if(holdOptions()){sensitivityBox.disabled=true;return;}
   if(!available()){
    resetSensitivityReview();sensitivityRequest=null;sensitivityBox.hidden=true;
    editSensitivity.oninput=editSensitivity.onchange=checkSensitivity.onclick=null;
@@ -1262,7 +1289,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   editSensitivity.value=before;
   editSensitivity.oninput=editSensitivity.onchange=function changed(){
    if(editSensitivity.onchange!==changed)return;
-   resetSensitivityReview();sensitivityRequest=null;sensitivityDiff.textContent='';
+   cancelNavigation();resetSensitivityReview();sensitivityRequest=null;sensitivityDiff.textContent='';
    target.days?.textChanged();syncReconcile();
   };
   checkSensitivity.onclick=async function compare(){
@@ -1272,7 +1299,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    if(!knownSensitivity(after)||after===before){
     sensitivityDiff.textContent='Выберите другой уровень конфиденциальности. Ничего не сохранено.';return;
    }
-   const request=sensitivityRequest={};syncSensitivity();sensitivityDiff.textContent='';
+   const request=sensitivityRequest={};syncSensitivity();syncOptionResets();sensitivityDiff.textContent='';
    let matched=false;
    try{matched=matchesChange(owner,before,await api.personalSensitivityCheck(key,id,before,after,revision),after);}catch{}
    if(sensitivityRequest!==request)return;
@@ -1280,7 +1307,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    if(active()&&editSensitivity.value===after)sensitivityDiff.textContent=matched?
     sensitivitySummary(owner,before,after):
     'Не удалось сверить конфиденциальность. Откройте событие заново. Ничего не сохранено.';
-   syncSensitivity();
+   syncSensitivity();syncOptionResets();
   };
  }
  function sameOptionView(target){
@@ -1308,7 +1335,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     panel.contains?.(detail)!==false&&Array.from(panel.children).includes(sensitivityBox)&&
     (sensitivityBox.contains?sensitivityBox.contains(editSensitivity):inBox(editSensitivity))&&
     [form,mailbox,panel,select,status,detail,sensitivityBox,editSensitivity].every(visible)&&inBox(sensitivityDiff)&&inBox(checkSensitivity);
-   if(stage.disabled||sensitivityReview||!inBox(stage)||!active())return;
+   if(decidingNavigation()||stage.disabled||sensitivityReview||!inBox(stage)||!active())return;
    const after=editSensitivity.value;
    if(!knownSensitivity(after)||after===before){
     sensitivityDiff.textContent='Выберите другой уровень конфиденциальности. Ничего не сохранено.';return;
@@ -1322,7 +1349,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    sensitivityDiff.textContent='Готовим обзор конфиденциальности…';syncReconcile();
    let token;
    try{
-    const result=await sensitivityEditor.stage(key,id,before,after,revision);
+    const result=await runStage(()=>sensitivityEditor.stage(key,id,before,after,revision),()=>live()&&inBox(stage));
     token=stageToken(result);
     if(!live()||!inBox(stage)||!matchesChange(owner,before,result,after,'token'))throw Error();
    }catch{
@@ -1344,7 +1371,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
      button.textContent===text&&!button.children.length&&
      (button.getAttribute?button.getAttribute('aria-describedby'):button['aria-describedby'])==='pSensitivityDiff';
     save.onclick=async function confirm(){
-     if(sensitivityReview!==mark||!mark.token)return;
+     if(decidingNavigation()||sensitivityReview!==mark||!mark.token)return;
      if(!live()||!stage.hidden||!checkSensitivity.disabled||sensitivityDiff.textContent!==summary||sensitivityDiff.children.length||
         !validButton(save,label,confirm)||!validButton(back,'Назад',goBack))return cancel(mark,clean()?'Обзор устарел. Ничего не сохранено.':warning);
      mark.token=null;target.submitted=true;
@@ -1368,6 +1395,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(!reminderBox||!mode||!minutes||!checkReminder||!reminderDiff)return;
   const target=card;
   const available=()=>optionAvailable(target)&&target.beforeReminder!=null&&typeof api.personalReminderCheck==='function';
+  if(holdOptions()){reminderBox.disabled=true;return;}
   if(!available()){
    resetReminderReview();reminderRequest=null;reminderBox.hidden=true;
    mode.oninput=mode.onchange=minutes.oninput=minutes.onchange=checkReminder.onclick=null;
@@ -1385,21 +1413,21 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   mode.value=before==='off'?'off':'on';minutes.disabled=before==='off';minutes.value=minutes.disabled?'':before;
   mode.oninput=mode.onchange=minutes.oninput=minutes.onchange=function changed(){
    if(mode.onchange!==changed)return;
-   resetReminderReview();minutes.disabled=mode.value!=='on';reminderRequest=null;reminderDiff.textContent='';
+   cancelNavigation();resetReminderReview();minutes.disabled=mode.value!=='on';reminderRequest=null;reminderDiff.textContent='';
    card?.days?.textChanged();syncReconcile();
   };
   checkReminder.onclick=async function compare(){
    const active=()=>checkReminder.onclick===compare&&available()&&!reminderBox.hidden&&!reminderBox.disabled;
    if(!active()||checkReminder.disabled||reminderRequest||reminderReview)return;
    const after=validatedReminder(before);if(after===null)return;
-   const request=reminderRequest={};syncReminder();reminderDiff.textContent='';
+   const request=reminderRequest={};syncReminder();syncOptionResets();reminderDiff.textContent='';
    let matched=false;
    try{matched=matchesChange(owner,before,await api.personalReminderCheck(key,id,before,after,revision),after);}catch{}
    if(reminderRequest!==request)return;
    reminderRequest=null;
    if(active()&&reminderValue()===after)reminderDiff.textContent=matched?reminderSummary(owner,before,after)
     :'Не удалось сверить напоминание. Откройте событие заново. Ничего не сохранено.';
-   syncReminder();
+   syncReminder();syncOptionResets();
   };
  }
  function bindReminderStage(target,available,stage){
@@ -1421,7 +1449,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    resetReminderReview();reminderDiff.textContent=message;syncReconcile();
   }
   stage.onclick=async function prepare(){
-   if(reminderReview||stage.onclick!==prepare||stage.disabled||!inBox(stage)||!active())return;
+   if(decidingNavigation()||reminderReview||stage.onclick!==prepare||stage.disabled||!inBox(stage)||!active())return;
    const after=validatedReminder(before);if(after===null)return;
    if(!clean()){reminderDiff.textContent=warning;return;}
    const changed=mode.onchange,compare=checkReminder.onclick,raw=minutes.value;
@@ -1433,7 +1461,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    reminderDiff.textContent='Готовим обзор напоминания…';syncReconcile();
    let token;
    try{
-    const result=await reminderEditor.stage(key,id,before,after,revision);
+    const result=await runStage(()=>reminderEditor.stage(key,id,before,after,revision),()=>live()&&inBox(stage)&&stage.onclick===prepare);
     token=stageToken(result);
     if(!live()||!inBox(stage)||stage.onclick!==prepare||!matchesChange(owner,before,result,after,'token'))throw Error();
    }catch{
@@ -1456,7 +1484,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
      button.textContent===text&&!button.children.length&&
      (button.getAttribute?button.getAttribute('aria-describedby'):button['aria-describedby'])==='pReminderDiff';
     save.onclick=async function confirm(){
-     if(reminderReview!==mark||!mark.token)return;
+     if(decidingNavigation()||reminderReview!==mark||!mark.token)return;
      if(!live()||!stage.hidden||!checkReminder.disabled||reminderDiff.textContent!==summary||reminderDiff.children.length||
         !validButton(save,label,confirm)||!validButton(back,'Назад',goBack))return cancel(mark,clean()?'Обзор устарел. Ничего не сохранено.':warning);
      mark.token=null;target.submitted=true;
@@ -1472,6 +1500,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(!busyBox||!newBusy||!checkBusy||!busyDiff)return;
   const target=card;
   const available=()=>optionAvailable(target)&&typeof api.personalBusyCheck==='function'&&knownBusy(target.beforeBusy);
+  if(holdOptions()){busyBox.disabled=true;return;}
   if(!available()){
    resetBusyReview();
    busyRequest=null;busyBox.hidden=true;newBusy.oninput=newBusy.onchange=checkBusy.onclick=null;
@@ -1489,7 +1518,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   newBusy.value=before;
   newBusy.oninput=newBusy.onchange=function changed(){
    if(newBusy.onchange!==changed)return;
-   resetBusyReview();
+   cancelNavigation();resetBusyReview();
    busyRequest=null;busyDiff.textContent='';card?.days?.textChanged();syncReconcile();
   };
   checkBusy.onclick=async function compare(){
@@ -1499,7 +1528,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    if(!knownBusy(after)||after===before){
     busyDiff.textContent=(after===before?'Занятость не изменилась.':'Выберите занятость из списка.')+' Ничего не сохранено.';return;
    }
-   const request=busyRequest={};syncBusy();busyDiff.textContent='';
+   const request=busyRequest={};syncBusy();syncOptionResets();busyDiff.textContent='';
    let matched=false;
    try{matched=matchesChange(owner,before,await api.personalBusyCheck(key,id,before,after,revision),after);}catch{}
    if(busyRequest!==request)return;
@@ -1507,7 +1536,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    if(active()&&newBusy.value===after)busyDiff.textContent=(matched
     ?`Ящик: ${owner} · Было: ${busyLabel[before]} · Стало: ${busyLabel[after]}.`
     :'Не удалось сверить занятость. Откройте событие заново.')+' Ничего не сохранено.';
-   syncBusy();
+   syncBusy();syncOptionResets();
   };
  }
  function bindBusyStage(target,available,stage){
@@ -1527,7 +1556,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    resetBusyReview();busyDiff.textContent=message;syncReconcile();
   }
   stage.onclick=async function prepare(){
-   if(busyReview||stage.onclick!==prepare||stage.disabled||!inBox(stage)||!active())return;
+   if(decidingNavigation()||busyReview||stage.onclick!==prepare||stage.disabled||!inBox(stage)||!active())return;
    const after=newBusy.value;
    if(!knownBusy(after)||before===after){busyDiff.textContent='Выберите другую занятость. Ничего не сохранено.';return;}
    const warning='Сначала верните исходные значения других полей. Ничего не сохранено.';
@@ -1539,7 +1568,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    busyDiff.textContent='Готовим обзор занятости…';syncReconcile();
    let token;
    try{
-    const result=await busyEditor.stage(key,id,before,after,revision);
+    const result=await runStage(()=>busyEditor.stage(key,id,before,after,revision),live);
     token=stageToken(result);
     if(!live()||!matchesChange(owner,before,result,after,'token'))throw Error();
    }catch{
@@ -1551,7 +1580,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    busyDiff.textContent=summary;busyBox.append(save,back);
    back.onclick=()=>{if(busyReview===mark){cancel(mark);if(available())newBusy.focus?.();}};
    save.onclick=async function confirm(){
-    if(busyReview!==mark||!mark.token)return;
+    if(decidingNavigation()||busyReview!==mark||!mark.token)return;
     if(!live()||!inBox(save)||!inBox(back)||!inBox(busyDiff)||busyDiff.textContent!==summary||busyDiff.children.length||
        save.onclick!==confirm||save.disabled||save.type!=='button'||save.textContent!=='Сохранить занятость'||
        (save.getAttribute&&save.getAttribute('aria-describedby')!=='pBusyDiff'))return cancel(mark,clean()?'Обзор устарел. Ничего не сохранено.':warning);
@@ -1590,64 +1619,203 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
  }
  function resetDeleteReview(){
   if(!deleteStart)return;
+  if(warning&&warning===deleteReview?.notice)dismiss();
   const {token,move}=deleteReview||{};deleteReview=null;
   if(move){move.onclick=null;move.hidden=true;move.remove?.();}
   deleteBack.hidden=deleteStart.hidden=true;deleteBack.onclick=deleteStart.onclick=null;
   if(deleteSummary.textContent)deleteSummary.textContent='';
   discardDelete(token);
  }
- if(typeof window!=='undefined')window.addEventListener('pagehide',()=>{pageClosed=true;schedule?.remove();syncDetails();syncCategories();syncSensitivity();syncReminder();syncBusy();card?.days?.clear();card?.descriptionDraft?.clear();clearDeleteCheck();resetDeleteReview();});
+ if(typeof window!=='undefined')window.addEventListener('pagehide',()=>{pageClosed=true;clearPrevious();clearEditLookup();clearMoveLookup();syncOptionResets();schedule?.remove();syncDetails();syncCategories();syncSensitivity();syncReminder();syncBusy();card?.days?.clear();card?.descriptionDraft?.clear();clearDeleteCheck();resetDeleteReview();});
+ // Состав редакторов определяем при открытии карточки, а не по видимости при клике.
+ function moveCardBinding(target){
+  const content=detail.textContent,locationInput=place?.oninput;
+  const nodes={personalForm:$('personalForm'),owner:$('owner'),pBrowse:panel,pDetail:detail,pCandidate:select,pSearch,
+   pBrowseStatus:status,pList:list,pOpen:open};
+  if(locationInput)Object.assign(nodes,{pLocationDraft:placeBox,pNewLocation:place,pClearLocation:erase});
+  return ()=>subjectBound(target)&&Object.entries(nodes).every(([id,node])=>$(id)===node&&visible(node))&&
+   (!panel.contains||[detail,select,pSearch,...(locationInput?[placeBox]:[])].every(n=>panel.contains(n)))&&
+   detail.textContent===content&&!detail.children.length&&select.value===target.id&&pSearch.value===target.filter&&
+   (!locationInput||place.oninput===locationInput&&erase.onchange===locationInput&&(!placeBox.contains||placeBox.contains(place)&&placeBox.contains(erase)));
+ }
+ function moveSnapshot(target){
+  const range=target.range,changes=fieldChanges(),version=textVersion;
+  const fields=[target.subjectInput&&subject,place?.oninput&&place,place?.oninput&&erase,range?.first,range?.last].filter(Boolean);
+  const inputs=fields.map(node=>{
+   const {value,checked,type,oninput,onchange}=node;
+   return ()=>node.value===value&&node.checked===checked&&node.type===type&&node.oninput===oninput&&node.onchange===onchange;
+  });
+  const valid=()=>target.moveBound()&&deleteAvailable(target)&&!document.hidden&&!optionsDirty()&&!busy&&!loading&&!pending&&
+   !pendingSwitch&&!checkingCardSwitch&&!reconciling&&version===textVersion&&target.range===range&&
+   (!range||range.attached()&&(!panel.contains||panel.contains(range.box))&&[range.box,range.first,range.last].every(visible)&&
+    [range.first,range.last].every(n=>n.oninput===range.input&&n.onchange===range.input&&(!range.box.contains||range.box.contains(n))))&&
+   inputs.every(check=>check())&&changes===fieldChanges();
+  const locked=()=>[target.subjectInput&&draft,place?.oninput&&placeBox,range?.box].filter(Boolean).every(n=>n.disabled)&&
+   fields.every(n=>!!n.disabled===(n===place&&!!erase.checked));
+  return {changes,valid,locked};
+ }
+ function moveReviewLive(request,summary){
+  return deleteReview===request&&request.valid()&&request.locked()&&
+   [deleteBack,deleteSummary].every(n=>visible(n)&&Array.from(panel.children).includes(n)&&!n.children.length)&&
+   deleteBack.onclick===request.cancel&&deleteBack.textContent==='Назад'&&moveButtonLive(deleteBack)&&
+   deleteSummary.id==='pDeleteReview'&&($(deleteSummary.id)??deleteSummary)===deleteSummary&&deleteSummary.textContent===summary&&
+   attribute(deleteSummary,'role','status');
+ }
+ function attribute(node,key,value){return node.getAttribute?node.getAttribute(key)===value:!(key in node)||node[key]===value;}
+ function moveButtonLive(node){
+  return !node.disabled&&node.type==='button'&&attribute(node,'aria-describedby','pDeleteReview');
+ }
+ function bindLookup(mark,label,{owns,current,ready,clear,unavailable,request,outcome,next,lookup,expected}){
+  const {button,text}=mark;
+  function arm(){
+   let used=false;
+   const live=()=>current()&&status.textContent===text&&!status.children.length&&visible(button)&&
+    Array.from(panel.children).includes(button)&&button.type==='button'&&button.textContent===label&&
+    !button.children.length&&button.onclick===read&&attribute(button,'aria-describedby','pBrowseStatus');
+   if(mark.search)mark.reading=()=>used&&button.disabled&&live();
+   button.onclick=read;
+   async function read(){
+    if(used||document.hidden||!owns())return;
+    if(!live()||button.disabled)return clear();
+    if(!ready())return clear(unavailable);
+    used=button.disabled=true;
+    let message=unavailable,found;
+    try{
+     const result=await request();
+     if(!document.hidden&&owns()){
+      if(lookup)found=attemptField(result,lookup);
+      // Другая попытка не подходит для сверки карточки, но относится к своему списку.
+      if(!found||!expected||found===expected)message=outcome(result,found);
+     }
+    }catch{}
+    if(!owns())return;
+    if(!live()||!button.disabled)return clear();
+    if(!ready())return clear(unavailable);
+    // В фоне отбрасываем ответ. Новый обработчик не переобъявляет статус и не запускает чтение.
+    if(document.hidden){arm();button.disabled=false;return;}
+    if(found)personalRecovery?.found(lookup.key,lookup.id,found);
+    clear(message);
+    if(message===null)next(found);
+   }
+  }
+  arm();
+  if(status.textContent!==text)status.textContent=text;
+  panel.append(button);
+ }
+ let moveLookup=null;
+ const moveCaution=' Перенос не подтверждён. Не повторяйте запрос.';
+ const moveUnavailable='Сверка недоступна.'+moveCaution;
+ function clearMoveLookup(message){
+  if(!moveLookup)return;
+  const {button,text}=moveLookup;moveLookup=null;
+  button.onclick=null;button.hidden=true;button.remove?.();
+  if(message&&status.textContent===text)status.textContent=message;
+ }
+ function moveLookupReady(){
+  return !meetingWritesBlocked()&&!$('writeWarning')?.textContent&&typeof api.personalItemPending==='function'&&typeof api.personalDeleteReconcile==='function';
+ }
+ function moveOutcome(result){
+  const outcomes=new Map([['unchanged','Исходное событие не изменилось.'],['changed','Исходное событие изменилось.'],
+   ['source-missing','Исходное событие не найдено.']]);
+  const outcome=outcomes.get(result.state);
+  if(!outcome||result.verified!==false)throw Error();
+  return outcome+' Перенос не подтверждён. Перенос не повторялся.';
+ }
+ function offerMoveLookup(target,prefix,matched=false){
+  const {key,id,owner}=target;
+  const current=()=>!pageClosed&&card===target&&target.current()&&target.moveBound()&&
+   !pendingSwitch&&!decidingNavigation()&&!pending&&!busy&&!loading&&!confirming&&!reconciling&&
+   personalMail.get(key)?.toLowerCase()===owner.toLowerCase()&&selectorMail.get(key)?.toLowerCase()===owner.toLowerCase();
+  if(!current()||!moveLookupReady()||status.children.length)return;
+  const label=matched?'Сверить это событие без повтора':'Проверить журнал этого события';
+  const button=placeButton(label,'pBrowseStatus'),text=prefix+moveCaution+` Нажмите «${label}».`;
+  const mark=moveLookup={button,text};
+  bindLookup(mark,label,{
+   owns:()=>moveLookup===mark,current,ready:moveLookupReady,clear:clearMoveLookup,unavailable:moveUnavailable,
+   lookup:!matched&&target,expected:'delete',
+   request:()=>matched?api.personalDeleteReconcile(key,id):api.personalItemPending(key,id),
+   next:()=>offerMoveLookup(target,'В журнале есть попытка перемещения этого события. Она могла быть сделана в другой карточке.',true),
+   outcome(result,found){
+    if(!matched)return found?null:'Для этого события в журнале нет попытки перемещения.'+moveCaution;
+    if(!exactFields(result,['owner','state','verified'])||result.owner!==owner)throw Error();
+    return 'Сверена попытка перемещения из журнала. '+moveOutcome(result);
+   }
+  });
+  return true;
+ }
  function offerDelete(target,request){
   if(typeof api.personalDeleteConfirm!=='function')return;
   const summary=deleteSummary.textContent;
   const move=request.move=placeButton('Переместить в «Удалённые»',deleteSummary.id);
   panel.append(move);
-  move.onclick=async function confirmMove(){
-   if(deleteReview!==request||!request.token||move.onclick!==confirmMove||move.disabled||
-      !deleteAvailable(target)||optionsDirty()||busy||loading||pending||reconciling||typeof api.personalDeleteConfirm!=='function'||
-      [move,deleteSummary,detail,panel,$('personalForm'),select].some(n=>n.hidden||n.isConnected===false)||
-      !summary||deleteSummary.textContent!==summary||!Array.from(panel.children).includes(deleteSummary)||
-      document.hidden||move.closest?.('[hidden]')||!Array.from(panel.children).includes(move))return;
+  const active=()=>!!request.token&&moveReviewLive(request,summary)&&typeof api.personalDeleteConfirm==='function'&&
+   visible(move)&&Array.from(panel.children).includes(move)&&!move.children.length&&moveButtonLive(move)&&
+   move.onclick===confirmMove&&move.textContent==='Переместить в «Удалённые»';
+  move.onclick=confirmMove;
+  function confirmMove(){
+   if(decidingNavigation()||!active())return;
+   if(!request.changes)return send();
+   ask('pMove',`Несохранённые изменения ${request.changes} будут потеряны. Переместить событие в „Удалённые“?`,
+    'Отбросить изменения и переместить',active,send,()=>move.focus?.());
+  }
+  async function send(){
    // С этого момента токен принадлежит записи, а не закрываемому обзору.
    const token=request.token;request.token=null;
-   target.submitted=confirming=true;
+   clearPrevious();target.submitted=confirming=true;
    resetDeleteReview();sync();
-   status.textContent='Отправляем запрос на перемещение…';
-   let accepted=false;
+   const sending='Отправляем запрос на перемещение…';
+   status.textContent=sending;
+   let accepted=false,refusal;
+   const release=personalRecovery?.beginConfirm(false,target.key);
    try{
     const result=await api.personalDeleteConfirm(token);
-    accepted=exactFields(result,['owner','state','verified'])&&result.owner===target.owner&&
-     result.state==='acknowledged'&&result.verified===false;
-   }catch{}finally{
+    try{
+     accepted=exactFields(result,['owner','state','verified'])&&result.owner===target.owner&&
+      result.state==='acknowledged'&&result.verified===false;
+    }catch{}
+   }catch(error){
+    refusal=confirmRefusal(error);
+   }finally{
+    release?.();
     confirming=false;if(!pageClosed)syncReconcile();
    }
    if(pageClosed||card!==target||!target.current()||panel.hidden||detail.hidden)return;
-   status.textContent=(accepted?'Запрос принят.':'Результат запроса неизвестен.')+
-    ' Перенос не подтверждён. Не повторяйте запрос. Нажмите «Показать неподтверждённые перемещения», выберите попытку и нажмите «Сверить без повтора».';
+   if(refusal==='Stale'){
+    status.textContent='Данные события устарели. Запрос на перемещение не отправлен. Обновите список и откройте событие заново.';
+    return;
+   }
+   if(!target.moveBound()||status.textContent!==sending||status.children.length)return;
+   if(refusal==='PersonalEditOccupied'){status.textContent=occupiedText;return;}
+   const prefix=accepted?'Запрос принят.':'Результат запроса неизвестен.';
+   if(!offerMoveLookup(target,prefix))status.textContent=prefix+moveCaution;
   };
  }
  function syncDeleteReview(){
   if(!deleteStart)return;
   const target=card;
   if(!deleteAvailable(target))return resetDeleteReview();
-  const blocked=()=>busy||loading||!!pending||reconciling||reviewBusy()||checking||checkingPlace||!!timeRequest||optionsDirty();
+  const blocked=()=>decidingNavigation()||busy||loading||!!pending||reconciling||reviewBusy()||checking||checkingPlace||!!timeRequest||optionsDirty();
   deleteStart.hidden=!!deleteReview;deleteStart.disabled=blocked();
   if(deleteStart.onclick)return;
   deleteStart.onclick=async function prepare(){
    if(deleteStart.onclick!==prepare||!deleteAvailable(target)||blocked())return;
-   const request=deleteReview={token:null};
+   const snapshot=moveSnapshot(target);
+   if(!snapshot.valid()||!visible(deleteStart)||deleteStart.disabled||!Array.from(panel.children).includes(deleteStart))return;
+   const request=deleteReview={...snapshot,token:null,cancel};
    function cancel(){
     if(deleteReview!==request)return;
     resetDeleteReview();sync();deleteStart.focus?.();
    }
    deleteBack.onclick=cancel;deleteBack.hidden=false;
-   deleteSummary.textContent='Готовим предпросмотр. Ничего не удалено.';
+   const preparing='Готовим предпросмотр. Ничего не удалено.';
+   deleteSummary.textContent=preparing;
    sync();deleteBack.focus?.();
    let token;
    try{
-    const result=await deleteEditor.stage(target.key,target.id,target.revision);
+    if(!moveReviewLive(request,preparing))throw Error();
+    const result=await runStage(()=>deleteEditor.stage(target.key,target.id,target.revision),()=>moveReviewLive(request,preparing));
     token=stageToken(result);
-    if(deleteReview!==request||!deleteAvailable(target)||descriptionDirty()||!matchesDelete(target,result,true))throw Error();
+    if(!moveReviewLive(request,preparing)||!matchesDelete(target,result,true))throw Error();
     const {owner,subject,allDay}=target.expected;
     const when=(allDay?'':'Время: ')+interval(target.expected).label;
     deleteSummary.textContent=`Перемещение в «Удалённые» · Ящик: ${owner} · Тема: ${subject||'Без темы'} · ${when}. Ничего не удалено.`;
@@ -1670,7 +1838,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(checkDelete.onclick)return;
   checkDelete.onclick=async function run(){
    if(checkDelete.onclick!==run||checkDelete.disabled||checkingDelete||!available())return;
-   checkingDelete=checkDelete.disabled=true;deleteStatus.textContent='Проверяем право на удаление…';
+   checkingDelete=checkDelete.disabled=true;syncOptionResets();deleteStatus.textContent='Проверяем право на удаление…';
    let matched=false;
    try{
     const result=await api.personalDeleteCheck(target.key,target.id,target.revision);
@@ -1678,7 +1846,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    }catch{}
    if(checkDelete.onclick!==run)return;
    if(!available())return clearDeleteCheck();
-   checkingDelete=false;syncDeleteCheck();
+   checkingDelete=false;syncDeleteCheck();syncOptionResets();
    deleteStatus.textContent=(matched?'Право на удаление подтверждено':'Не удалось подтвердить право на удаление')+
     '. Ничего не удалено. Проверка не гарантирует удаление.';
   };
@@ -1691,7 +1859,9 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   schedule?.revalidate();
   if(card?.submitted)card.descriptionDraft?.clear();
   card?.descriptionDraft?.sync();
-  if(detailsReview&&!detailsReview.live())invalidateDetails();
+  // Временная блокировка полей при inspect не отменяет готовый обзор.
+  const holdDetails=checkingCardSwitch&&detailsReview?.token&&!meetingWritesBlocked();
+  if(!holdDetails&&detailsReview&&!detailsReview.live())invalidateDetails();
   syncSensitivity();
   syncReminder();
   syncBusy();
@@ -1699,11 +1869,12 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   syncDeleteCheck();
   syncCategories();
   card?.days?.sync();
-  syncDetails();
+  if(!holdDetails)syncDetails();
   card?.descriptionDraft?.syncInput();
   const locked=busy||reconciling||confirming||reviewBusy()||optionsDirty();
   const textLocked=locked||!!card?.days?.dirty();
   schedule?.sync(textLocked);
+  syncOptionResets();
   if(stageButton)stageButton.disabled=textLocked;
   if(placeStage)placeStage.disabled=textLocked;
   if(timeStage)timeStage.disabled=locked||!!timeRequest;
@@ -1724,7 +1895,8 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(reconcile.hidden){reconcile.onclick=null;if(outcome.textContent)outcome.textContent='';return;}
   if(reconcile.onclick)return;
   reconcile.onclick=async function run(){
-   const live=()=>reconcile.onclick===run&&available();
+   const version=textVersion;
+   const live=()=>version===textVersion&&!decidingNavigation()&&reconcile.onclick===run&&!reconcile.hidden&&available();
    if(!live()||reconcile.disabled||reconciling||reviewBusy()||confirming||busy||pending)return;
    reconciling=true;syncReconcile();outcome.textContent='Проверяем результат сохранения…';
    let text;
@@ -1737,31 +1909,211 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    }catch{}finally{
     reconciling=false;
     if(live())outcome.textContent=(text||'Не удалось проверить результат сохранения')+'. Сохранение не подтверждено. Не повторяйте сохранение.';
+    else if(card===target&&version!==textVersion)outcome.textContent='';
     syncReconcile();
    }
   };
  }
+ const occupiedText='Другая операция с этим событием уже выполняется или ждёт сверки. Новая операция не отправлена. Обновите список и проверьте журнал.';
+ function confirmRefusal(error){
+  try{
+   const code=error?.code;
+   if(code!==undefined)return code;
+   const message=error?.message;
+   if(message===occupiedText)return 'PersonalEditOccupied';
+   if(message==='Организатор или Exchange изменил встречу. Откройте её заново.')return 'Stale';
+  }catch{}
+ }
+ const editFields=new Map([
+  ['тему','subject'],['место','location'],['тему и место','details'],['время','time'],['даты','days'],
+  ['тему, место и время','schedule'],['время и тему','schedulePair'],['время и место','schedulePair'],
+  ['занятость','busy'],['напоминание','reminder'],['конфиденциальность','sensitivity'],['категории','categories']
+ ]);
+ const journalFields=personalRecoveryFields();
+ const editUnknown='Результат сохранения неизвестен. Не повторяйте сохранение. Проверьте событие в Exchange.';
+ const editCaution=' Изменение не подтверждено. Не повторяйте сохранение.';
+ const editUnavailable='Сверка этого изменения недоступна.'+editCaution;
+ let editLookup=null;
+ function clearEditLookup(message){
+  if(!editLookup)return;
+  const {button,text}=editLookup;editLookup=null;
+  removeDetailsButton(button);
+  if(message&&status.textContent===text)status.textContent=message;
+ }
+ function attemptField(result,{owner,id}){
+  if(!exactFields(result,['owner','id','field'])||result.owner!==owner||result.id!==id)throw Error();
+  const {field}=result;
+  if(field!==null&&field!=='delete'&&!journalFields.has(field))throw Error();
+  return field;
+ }
+ function editOutcome({state,verified},field,journalAttempt=false){
+  if(verified!==false)throw Error();
+  const prefix=journalAttempt?'Сверена попытка из журнала, не текущий черновик. ':'';
+  let message;
+  if(state==='unchanged')message='Исходное событие не изменилось.';
+  else if(state==='changed')message='Исходное событие изменилось.';
+  else if(state==='target-present'){
+   const plural=journalAttempt?'с данными в журнале.':'с запрошенными.';
+   const singular=journalAttempt?'с записью в журнале.':'с запрошенным.';
+   message=field==='schedule'?'Тема, место и время совпадают '+plural:
+    field==='schedulePair'?'Итоговые значения совпадают '+plural:'Значение поля совпадает '+singular;
+  }else throw Error();
+  return prefix+message+' Изменение не подтверждено. Повторной записи не было.';
+ }
+ function offerEditLookup(target,field,matched=false){
+  if(!target||!field||typeof panel.append!=='function')return;
+  const {key,id,owner,optionView:{form,mailbox}}=target;
+  const method=`personal${field[0].toUpperCase()+field.slice(1)}Reconcile`;
+  const ready=()=>!meetingWritesBlocked()&&!$('writeWarning')?.textContent&&
+   typeof api.personalItemPending==='function'&&typeof api[method]==='function';
+  // После Confirm описание очищено, но выбор и поколение исходной карточки должны сохраниться.
+  const current=()=>card===target&&sameOptionView(target)&&!pendingSwitch&&!decidingNavigation()&&
+   !pending&&!busy&&!loading&&!confirming&&!reconciling&&selectorMail.get(key)?.toLowerCase()===owner.toLowerCase()&&
+   select.value===id&&intervals.has(id)&&$('pSearch')===pSearch&&pSearch.value===target.filter&&
+   $('pList')===list&&$('pOpen')===open&&[form,mailbox,panel,status,select,pSearch,list,open].every(visible)&&
+   detail.hidden&&detail.isConnected!==false&&!detail.textContent&&!detail.children.length&&!status.children.length&&
+   (!panel.contains||[detail,status,select,pSearch].every(node=>panel.contains(node)));
+  if(!current()||!ready())return;
+  const label=matched?'Сверить попытку из журнала без повтора':'Проверить журнал события';
+  const prefix=matched?'В журнале есть попытка такого изменения. Она могла быть сделана в другой карточке.'+editCaution:editUnknown;
+  const text=prefix+` Нажмите «${label}».`,button=placeButton(label,'pBrowseStatus');
+  const mark=editLookup={button,text};
+  bindLookup(mark,label,{
+   owns:()=>editLookup===mark,current,ready,clear:clearEditLookup,unavailable:editUnavailable,
+   lookup:!matched&&target,expected:field,
+   request:()=>matched?api[method](key,id):api.personalItemPending(key,id),
+   next:()=>offerEditLookup(target,field,true),
+   outcome(result,found){
+    if(!matched)return found?null:'Для этого события в журнале нет попытки такого изменения.'+editCaution;
+    if(!exactFields(result,['owner','state','verified'])||result.owner!==owner)throw Error();
+    return editOutcome(result,field,true);
+   }
+  });
+  return true;
+ }
+ // Отказ Stage не говорит, какая операция заняла общий резерв события.
+ const notSent='Новая операция не отправлена.';
+ const stageRefused=Symbol();
+ const noAttempt='Для этого события в журнале нет незавершённых попыток.';
+ const searchLabel='Найти попытку для этого события';
+ let previous=null,stageGeneration=0;
+ function listPublished(key,rows){
+  if(!card||card.key!==key||previous&&!previous.search)return;
+  if(!(card.lookupEmpty&&status.textContent===noAttempt)&&!previous?.reading())return;
+  if(!Array.from(rows).some(row=>row.id===card.id))return;
+  // Список не заменяет проверку по ключу. В фоне оставляем только приглашение к ручной проверке.
+  offerPrevious(card,null,true,document.hidden?`Чтобы проверить журнал, нажмите «${searchLabel}».`:
+   `Список содержит попытку для этого события. Нажмите «${searchLabel}».`);
+ }
+ function clearPrevious(message){
+  stageGeneration++;
+  if(card)card.lookupEmpty=message===noAttempt;
+  if(!previous)return;
+  const {button,text,direct,initial}=previous;previous=null;
+  removeDetailsButton(button);
+  const fallback=direct?initial:notSent;
+  if(status.textContent===text&&text!==(message||fallback))status.textContent=message||fallback;
+ }
+ // Поиск из открытой карточки не означает отказ новой операции.
+ function syncDirectLookup(target,reviewing){
+  if(!target.moveBound||previous&&!previous.direct)return;
+  if(reviewing||reconciling||confirming||busy||loading||pending||pendingSwitch||decidingNavigation()||meetingWritesBlocked()){
+   if(previous)clearPrevious();
+   return;
+  }
+  if(!previous)offerPrevious(target,null,true,status.textContent);
+ }
+ function errorCode(error){try{return error?.code;}catch{return null;}}
+ function uncertainStage(error){
+  const code=errorCode(error);
+  try{return code==='Uncertain'||code===undefined&&error?.message==='Сервер мог принять отправку. Автоповтора нет. Проверьте календарь и «Отправленные» в Exchange, не создавайте дубликат.';}
+  catch{return false;}
+ }
+ async function runStage(send,live){
+  clearPrevious();
+  const target=card,version=stageGeneration;
+  try{return await send();}
+  catch(error){
+   if(!uncertainStage(error))throw error;
+   if(version===stageGeneration&&target&&target===card&&!document.hidden&&live())offerPrevious(target);
+   throw stageRefused;
+  }
+ }
+ function offerPrevious(target,field,direct=false,initial=''){
+  const {key,id,owner}=target;
+  const search=direct&&!field;
+  const current=()=>card===target&&!target.submitted&&sameOptionView(target)&&target.moveBound()&&intervals.has(id)&&
+   !pendingSwitch&&!decidingNavigation()&&!pending&&!busy&&!loading&&!confirming&&!reconciling&&
+   (!direct||!reviewBusy()&&!target.days?.reviewing)&&
+   selectorMail.get(key)?.toLowerCase()===owner.toLowerCase()&&!status.children.length&&(!panel.contains||panel.contains(status));
+  if(!current()||!search&&document.hidden)return;
+  const moving=field==='delete';
+  const [name,method]=moving?['Перемещение в «Удалённые»','personalDeleteReconcile']:journalFields.get(field)||[];
+  const prefix=((direct?'':notSent+' ')+(field?`Предыдущая попытка: ${name}.`:'')).trimEnd();
+  const unavailable=(prefix+' '+(field?(moving?moveUnavailable:editUnavailable):'Не удалось однозначно определить предыдущую попытку.')).trimStart();
+  const ready=()=>!meetingWritesBlocked()&&!$('writeWarning')?.textContent&&typeof api.personalItemPending==='function'&&
+   (!field||typeof api[method]==='function');
+  if(!ready()||typeof panel.append!=='function'){
+   if(!search)status.textContent=field?unavailable:notSent+' Проверка предыдущей попытки недоступна.';
+   return;
+  }
+  const label=search?searchLabel:field?'Сверить предыдущую попытку без повтора':'Проверить предыдущую попытку';
+  if(search&&previous)clearPrevious(initial);
+  const mark=previous={button:placeButton(label,'pBrowseStatus'),direct,search,initial,text:search?initial:prefix+` Нажмите «${label}».`};
+  bindLookup(mark,label,{
+   owns:()=>previous===mark,current,ready,clear:clearPrevious,unavailable,
+   lookup:!field&&target,
+   request:()=>field?api[method](key,id):api.personalItemPending(key,id),
+   next:found=>offerPrevious(target,found,direct,initial),
+   outcome(result,found){
+    if(field){
+     if(!exactFields(result,['owner','state','verified'])||result.owner!==owner)throw Error();
+     return moving?moveOutcome(result):editOutcome(result,field);
+    }
+    if(found===null)return search?noAttempt:unavailable;
+    return null;
+   }
+  });
+ }
  async function confirmChange(current,field,send,matches){
+  clearPrevious();
+  const target=card;
   card?.descriptionDraft?.clear();
   confirming=true;clearTime();clearLocation();clearSubject();syncReconcile();detail.hidden=true;detail.textContent='';
-  status.textContent=`Сохраняем и проверяем ${field} в Exchange…`;
-  let verified=false;
+  const saving=`Сохраняем и проверяем ${field} в Exchange…`;
+  status.textContent=saving;
+  let verified=false,refusal;
+  const release=personalRecovery?.beginConfirm(true,target?.key);
   try{
    const result=await send();
-   verified=matches(result)&&result.verified===true;
-  }catch{}finally{
-   confirming=false;if(current()&&verified)card=null;
+   // Ошибка разбора уже полученного ответа не доказывает отказ до записи.
+   try{verified=matches(result)&&result.verified===true;}catch{}
+  }catch(error){
+   // После начала личного UpdateItem контроллер возвращает ошибки только как Uncertain.
+   refusal=confirmRefusal(error);
+  }finally{
+   release?.();
+   confirming=false;if(current()&&(verified||refusal==='Stale'))card=null;
    syncReconcile();
   }
   if(!current())return;
+  if(refusal==='Stale'){
+   status.textContent='Данные события устарели. Изменения не отправлены. Обновите список и откройте событие заново.';
+   return;
+  }
   const success=field==='напоминание'?'Напоминание сохранено и проверено':
+   field==='тему, место и время'?'Тема, место и время сохранены и проверены':
+   field==='время и тему'?'Время и тема сохранены и проверены':
+   field==='время и место'?'Время и место сохранены и проверены':
    field==='тему и место'?'Тема и место сохранены и проверены':
    field==='категории'?'Категории сохранены и проверены':
    field==='конфиденциальность'?'Конфиденциальность сохранена и проверена':
    field==='занятость'?'Занятость сохранена и проверена':field==='даты'?'Даты сохранены и проверены':field==='время'?'Время сохранено и проверено':field==='место'?'Место сохранено и проверено':'Тема сохранена и проверена';
-  status.textContent=verified?success+' в Exchange. Обновите список.':
-   'Результат сохранения неизвестен. Не повторяйте сохранение. Проверьте событие в Exchange.'+
-   ($('pEditRecovery')?.hidden===false?' Нажмите «Показать неподтверждённые изменения», выберите попытку и нажмите «Сверить изменение без повтора».':'');
+  if(verified)status.textContent=success+' в Exchange. Обновите список.';
+  else if(!pageClosed&&card===target&&status.textContent===saving&&!status.children.length){
+   if(refusal==='PersonalEditOccupied'){status.textContent=occupiedText;return;}
+   if(!offerEditLookup(target,editFields.get(field)))status.textContent=editUnknown;
+  }
  }
  function takeToken(){
   const token=reviewToken;reviewToken=null;return token;
@@ -1788,7 +2140,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   const comparison=after=>`До: ${before||'Без темы'} → После: ${after}`;
   function changed(){
    if(!current()||subject.oninput!==changed)return;
-   schedule?.reset();invalidateDetails();edit++;diff.textContent='';
+   textChanged();edit++;diff.textContent='';
    if(categoriesReview||editableDetails||editableDescription)syncReconcile();
    card?.days?.textChanged?.();
    if(reviewing)refreshSubject();
@@ -1807,18 +2159,22 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    edit++;
    const after=validated();if(after)diff.textContent=comparison(after);
   };
-  cancel.onclick=()=>{if(active()&&!reviewing){const release=schedule?.reviewing;clearSubject();if(release||editableDetails)syncReconcile();open.focus?.();}};
+  cancel.onclick=()=>{
+   if(!active()||reviewing||card?.current!==current||!subjectBound(card))return;
+   card.subjectCancelled=true;
+   clearSubject();syncReconcile();card.days?.textChanged?.();open.focus?.();
+  };
   actions.replaceChildren(compare,cancel);draft.hidden=false;
   if(typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision))return;
   const check=document.createElement('button');checkButton=check;
   check.type='button';check.textContent='Сверить с Exchange';check.disabled=checking;actions.append(check);
   const matches=(result,after,extra)=>matchesChange(owner,before,result,after,extra);
   check.onclick=async()=>{
-   if(checking||checkButton!==check||reviewing||schedule?.reviewing)return;
+   if(decidingNavigation()||checking||checkButton!==check||reviewing||schedule?.reviewing)return;
    const after=validated();if(!after)return;
    const mark=++edit,raw=subject.value;
-   const live=()=>checkButton===check&&active()&&mark===edit&&subject.value===raw;
-   checking=check.disabled=true;diff.textContent='';
+   const version=textVersion,live=()=>version===textVersion&&checkButton===check&&active()&&mark===edit&&subject.value===raw;
+   checking=check.disabled=true;diff.textContent='';syncOptionResets();
    try{
     const result=await api.personalSubjectPreview(key,id,before,after,revision);
     if(!live())return;
@@ -1827,7 +2183,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    }catch{
     if(live())diff.textContent='Не удалось сверить тему. Откройте событие заново.';
    }finally{
-    checking=false;if(checkButton)checkButton.disabled=false;syncDeleteReview();
+    checking=false;if(checkButton)checkButton.disabled=false;syncDeleteReview();syncOptionResets();
    }
   };
   if(typeof editor?.stage!=='function'||typeof editor.confirm!=='function'||typeof editor.discard!=='function')return;
@@ -1835,6 +2191,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    const token=takeToken();
    diff.textContent='';
    showSubject({subject:original,owner,revision},key,id,current,true);
+   if(card?.current===current)card.subjectInput=subject.oninput;
    schedule?.subjectChanged(subject.oninput);
    syncReconcile();
    discard(token);
@@ -1848,35 +2205,38 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   stage.type='button';stage.textContent='Подготовить сохранение';actions.append(stage);
   let staging=false;
   stage.onclick=async()=>{
-   if(staging||reconciling||reviewing||schedule?.reviewing||card?.descriptionDraft?.reviewing||detailsReview||reminderReview||preparingPlace||placeToken||timeReviewBusy()||meetingWritesBlocked()||!active()||card?.days?.dirty()||optionsDirty())return;
+   if(decidingNavigation()||staging||reconciling||reviewing||schedule?.reviewing||card?.descriptionDraft?.reviewing||detailsReview||reminderReview||preparingPlace||placeToken||timeReviewBusy()||meetingWritesBlocked()||!active()||card?.days?.dirty()||optionsDirty())return;
    if(confirming){diff.textContent='Дождитесь завершения предыдущего сохранения.';return;}
    const after=validated();if(!after)return;
    const mark=++edit,raw=subject.value;
    const live=()=>!meetingWritesBlocked()&&active()&&edit===mark&&subject.value===raw;
+   const version=textVersion;
    staging=stage.disabled=true;preparations++;syncReconcile();diff.textContent='Готовим обзор…';
    let token;
    try{
-    const result=await editor.stage(key,id,before,after,revision);
+    const result=await runStage(()=>editor.stage(key,id,before,after,revision),()=>version===textVersion&&live()&&!descriptionDirty());
     token=stageToken(result);
-    if(!live()||descriptionDirty()){discard(token);return;}
+    if(version!==textVersion||!live()||descriptionDirty()){discard(token);return;}
     if(!matches(result,after,'token'))throw Error();
     reviewToken=token;reviewing=true;
-   }catch{
+   }catch(error){
     discard(token);
-    if(live())diff.textContent='Не удалось подготовить сохранение. Откройте событие заново.';
+    if(live())diff.textContent=error===stageRefused?notSent:'Не удалось подготовить сохранение. Откройте событие заново.';
     return;
-   }finally{staging=stage.disabled=false;preparations--;syncReconcile();}
+   }finally{
+    if(version!==textVersion&&live())diff.textContent='';
+    staging=stage.disabled=false;preparations--;syncReconcile();
+   }
    const save=document.createElement('button'),back=document.createElement('button');
    save.type=back.type='button';save.textContent='Сохранить';back.textContent='Назад';
    diff.textContent=`Ящик: ${owner} · ${comparison(after)}. Без приглашений. Изменения ещё не сохранены.`;
    actions.replaceChildren(save,back);
    back.onclick=()=>{if(live()){changed();subject.focus?.();}};
-   save.onclick=async()=>{
-    if(!live()||confirming||reconciling||optionsDirty())return;
+   bindPartial('тему',actions,diff,save,back,()=>live()&&reviewToken===token,()=>{
     // До вызова API снимаем весь редактор вместе с обработчиками старой карточки.
     const owned=takeToken();
-    await confirmChange(current,'тему',()=>editor.confirm(owned),result=>matches(result,after,'verified'));
-   };
+    return confirmChange(current,'тему',()=>editor.confirm(owned),result=>matches(result,after,'verified'));
+   });
   };
  }
  let generation=0,loading=false;
@@ -1926,48 +2286,76 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    const old=review;review=null;
    if(preview)preview.textContent='';
    if(!old)return;
-   removeDetailsButton(old.back);bindStage();
+   removeDetailsButton(old.save);removeDetailsButton(old.back);bindStage();
    old.discard(old.token);
   }
   function reset(){resetCheck();release();if(result.textContent)result.textContent='';}
-  schedule={get reviewing(){return !!review;},subjectChanged(handler){subjectInput=handler;},reset(){
+  let editVersion=0;
+  schedule={get checking(){return !!request;},get reviewing(){return !!review;},subjectChanged(handler){subjectInput=handler;},
+  pauseSave(paused){if(review?.save)review.save.disabled=paused;},
+  dirty(){
+   return card===target&&!target.submitted&&(!!review||
+    textChanges().length>0&&rangeDirty());
+  },switchSnapshot(){
+   // Незавершённый запрос не даёт разрешения на запись после переключения.
+   resetCheck();if(review&&!review.token)release();
+   syncReconcile();
+   const mark=review,token=mark?.token,version=editVersion,form=$('personalForm'),mailbox=$('owner');
+   const values=()=>JSON.stringify([subject.value,place.value,erase.checked,fromTime.value,toTime.value,
+    pSearch.value,personalFields(),personalDateValues(),personalRecFormState()]);
+   const initial=values();
+   return ()=>card===target&&!target.submitted&&!pageClosed&&!pending&&tab()==='personal'&&
+    bound===target.key+'|personal'&&personalMail.get(target.key)?.toLowerCase()===owner.toLowerCase()&&
+    $('personalForm')===form&&$('owner')===mailbox&&$('pCandidate')===select&&select.value===target.id&&
+    $('pDetail')===detail&&$('pBrowse')===panel&&!panel.hidden&&!detail.hidden&&!timeBox.hidden&&
+    review===mark&&review?.token===token&&version===editVersion&&values()===initial;
+  },reset(){
+   dismiss();editVersion++;
    const refresh=!!review||!!request;reset();if(refresh)syncReconcile();
   },revalidate(){
    if(review&&(meetingWritesBlocked()||!busy&&!pendingSwitch&&!review.live()))release();
   },sync(locked){
+   locked=locked||!!warning;
    if(check)check.disabled=locked;
    if(stage){stage.disabled=locked||!!request;stage.hidden=preview.hidden=meetingWritesBlocked();}
    if(locked&&!review)resetCheck();
   },remove(){
+   dismiss();
    reset();button.onclick=null;button.hidden=result.hidden=true;
    removeDetailsButton(stage);removeDetailsButton(preview);
    if(check){check.onclick=null;check.hidden=verified.hidden=true;check.remove?.();verified.remove?.();}
    button.remove?.();result.remove?.();schedule=null;
   }};
-  function values(output){
+  const pairNotice=' Совместное сохранение этих двух изменений пока недоступно.';
+  function values(output,allowPair=false){
    const title=subject.value,clear=erase.checked,raw=place.value,location=clear?'':raw,from=fromTime.value,to=toTime.value;
-   if(!validDetail(title)||!validDetail(location,clear)){
+   if(!validDetail(title)||!validDetail(location,clear||allowPair&&beforeLocation==='')){
     output.textContent='Укажите тему и место в одну строку до 255 символов без пробелов по краям. Для очистки отметьте «Очистить место». Ничего не сохранено.';return;
    }
    if(!validMinute(from)||!validMinute(to)||from>=to){
     output.textContent='Укажите время с точностью до минуты. Окончание должно быть позже начала. Ничего не сохранено.';return;
    }
-   if(title===beforeSubject||location===beforeLocation||from===first.value&&to===last.value){
-    output.textContent='Измените тему, место и хотя бы одну границу времени. Ничего не сохранено.';return;
+   const topicChanged=title!==beforeSubject,placeChanged=location!==beforeLocation;
+   const enough=allowPair?(topicChanged||placeChanged)&&(!clear||placeChanged):topicChanged&&placeChanged;
+   if(!enough||from===first.value&&to===last.value){
+    output.textContent=allowPair?'Измените тему или место и хотя бы одну границу времени. Ничего не сохранено.':
+     'Измените тему, место и хотя бы одну границу времени. Ничего не сохранено.';return;
    }
-   const summary=`Ящик: ${owner}.\nТема. Было: «${beforeSubject}». Стало: «${title}».\n`+
-    `Место. Было: ${beforeLocation?`«${beforeLocation}»`:'не указано'}. Стало: ${clear?'очистить':`«${location}»`}.\n`+
+   const summary=`Ящик: ${owner}.\n`+
+    (topicChanged?`Тема. Было: «${beforeSubject}». Стало: «${title}».\n`:'Тема без изменений.\n')+
+    (placeChanged?`Место. Было: ${beforeLocation?`«${beforeLocation}»`:'не указано'}. Стало: ${clear?'очистить':`«${location}»`}.\n`:'Место без изменений.\n')+
     `Часовой пояс события: ${zoneId} (${timeZone}). `;
-   return {title,clear,raw,location,from,to,summary};
+   return {title,clear,raw,location,from,to,summary,pair:topicChanged!==placeChanged};
   }
   button.onclick=function compare(){
    if(button.onclick!==compare||card!==target||!target.current()||pageClosed||target.submitted||document.hidden||
       button.disabled||draft.disabled||placeBox.disabled||timeBox.disabled||
       ![panel,detail,draft,subject,placeBox,place,erase,timeBox,fromTime,toTime,button,result].every(visible))return;
-   const input=values(result);if(!input)return;
+   const input=values(result,true);if(!input)return;
    const {summary,from,to}=input;
    result.textContent=`Локальное сравнение. ${summary}До: ${first.label} — ${last.label}. После: ${from.replace('T',' ')} — ${to.replace('T',' ')}. `+
-    'Время не сверено с Exchange. Ничего не сохранено.';
+    'Время не сверено с Exchange. Ничего не сохранено.'+
+    (input.pair&&!pairWritable()?pairNotice:'');
   };
   timeBox.append(button,result);
   if(meetingWritesBlocked()||typeof api.personalScheduleCheck!=='function')return;
@@ -1994,8 +2382,8 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    if(!exactFields(pair,['subject','location','start','end'])||pair.subject!==title||pair.location!==location)throw Error();
    return {start:pair.start,end:pair.end};
   }
-  function difference(r,input,staged){
-   const keys=['owner','zoneId','before','after'];if(staged)keys.push('token');
+  function difference(r,input,extra){
+   const keys=['owner','zoneId','before','after'];if(extra)keys.push(extra);
    if(!exactFields(r,keys))throw Error();
    const {title,location,from,to,summary}=input;
    const time=comparison({owner:r.owner,zoneId:r.zoneId,before:times(r.before,beforeSubject,beforeLocation),after:times(r.after,title,location)},from,to);
@@ -2009,47 +2397,92 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    const ready=()=>check.onclick===verify&&!check.disabled&&!reviewBusy()&&active(check,verified);
    if(review)return;
    resetCheck();if(!ready())return;
-   const input=values(verified);if(!input)return;
-   const mark=request={};if(stage)stage.disabled=true;
-   const live=()=>request===mark&&ready()&&unchanged(input);
+   const input=values(verified,pairAvailable());if(!input)return;
+   const mark=request={};if(stage)stage.disabled=true;syncOptionResets();
+   const live=()=>request===mark&&ready()&&unchanged(input)&&(!input.pair||pairAvailable());
    try{
-    const r=await api.personalScheduleCheck(...args(input));
+    const r=input.pair?await schedulePairCheck(...args(input)):await api.personalScheduleCheck(...args(input));
     if(!live())return;
-    verified.textContent='Сверено с Exchange. '+difference(r,input,false);
+    verified.textContent='Сверено с Exchange. '+difference(r,input)+(input.pair&&!pairWritable()?pairNotice:'');
    }catch{
     if(live())verified.textContent='Не удалось сверить тему, место и время с Exchange. Проверьте данные и откройте событие заново. Ничего не сохранено.';
-   }finally{if(request===mark){request=null;if(stage)stage.disabled=false;}}
+   }finally{if(request===mark){request=null;if(stage)stage.disabled=false;syncOptionResets();}}
   }
   check.onclick=verify;timeBox.append(check,verified);
   const supported=()=>typeof api.personalScheduleStage==='function'&&typeof api.personalScheduleDiscard==='function';
+  const writable=()=>supported()&&typeof api.personalScheduleCheck==='function'&&typeof api.personalScheduleConfirm==='function'&&
+   typeof api.personalScheduleReconcile==='function'&&typeof api.personalEditPending==='function'&&!meetingWritesBlocked();
+  const checkingFields=()=>request||checking||checkingPlace||checkingDelete||timeRequest||detailsRequest||busyRequest||
+   reminderRequest||sensitivityRequest||categoriesRequest;
   if(!supported())return;
   preview=document.createElement('p');preview.id='pScheduleReview';preview.setAttribute('role','status');
   if(preview.style){preview.style.whiteSpace='pre-wrap';preview.style.overflowWrap='anywhere';}
   stage=placeButton('Подготовить изменения темы, места и времени',preview.id);
+  if(pairWritable())timeHint.textContent+=` Чтобы сохранить время вместе с темой, местом или обоими полями, выберите «${stage.textContent}» и проверьте обзор.`;
   timeBox.append(stage,preview);bindStage();
+  const attribute=(node,name)=>node.getAttribute?node.getAttribute(name):node[name];
+  const inBox=node=>Array.from(timeBox.children).includes(node)&&visible(node);
+  function validButton(node,title,handler){
+   return inBox(node)&&node.onclick===handler&&!node.disabled&&node.type==='button'&&node.textContent===title&&
+    !node.children.length&&attribute(node,'aria-describedby')==='pScheduleReview';
+  }
+  function currentReview(text){
+   const displayed=$(preview.id);
+   return inBox(preview)&&preview.id==='pScheduleReview'&&attribute(preview,'role')==='status'&&
+    (displayed===preview||!displayed&&!preview.ownerDocument)&&preview.textContent===text&&!preview.children.length&&
+    stage.disabled&&check.disabled&&check.onclick===verify&&!mailbox.disabled&&!select.disabled&&
+    fromTime.onchange===fromTime.oninput&&toTime.onchange===toTime.oninput&&
+    $('pNewBusy')===newBusy&&$('pReminderMode')===mode&&$('pReminderMinutes')===minutes&&
+    $('pEditSensitivity')===editSensitivity&&$('pEditCategories')===editCategories&&
+    [detail,draft,placeBox,timeBox].every(node=>panel.contains?.(node)!==false)&&draft.contains?.(subject)!==false&&
+    placeBox.contains?.(place)!==false&&placeBox.contains?.(erase)!==false&&
+    timeBox.contains?.(fromTime)!==false&&timeBox.contains?.(toTime)!==false;
+  }
   function bindStage(){
    stage.onclick=async function prepare(){
-    if(stage.onclick!==prepare||stage.disabled||reviewBusy()||request||checking||checkingPlace||checkingDelete||timeRequest||
-       detailsRequest||busyRequest||reminderRequest||sensitivityRequest||categoriesRequest||!supported()||!active(stage,preview))return;
-    const input=values(preview);if(!input)return;
-    const discard=api.personalScheduleDiscard.bind(api);
+    if(warning||stage.onclick!==prepare||stage.disabled||reviewBusy()||checkingFields()||!supported()||!active(stage,preview))return;
+    const input=values(preview,pairReviewAvailable());if(!input)return;
+    const discard=input.pair?schedulePairEditor.discard.bind(schedulePairEditor):api.personalScheduleDiscard.bind(api);
+    const canSave=input.pair?pairWritable:writable;
+    const send=canSave()?(input.pair?api.personalSchedulePairConfirm:api.personalScheduleConfirm).bind(api):null;
     const mark=review={
      discard(token){if(token)try{Promise.resolve(discard(token)).catch(()=>{});}catch{}},
-     live:()=>review===mark&&stage.onclick===prepare&&supported()&&active(stage,preview)&&unchanged(input)
+     live:()=>review===mark&&stage.onclick===prepare&&supported()&&active(stage,preview)&&unchanged(input)&&
+      (!input.pair||pairReviewAvailable())
     };
     preview.textContent='Готовим обзор. Ничего не сохранено.';syncReconcile();
     let token;
     try{
-     const r=await api.personalScheduleStage(...args(input));
+     const r=await runStage(()=>input.pair?schedulePairEditor.stage(...args(input)):api.personalScheduleStage(...args(input)),mark.live);
      token=stageToken(r);
      if(!mark.live())return;
-     const text=difference(r,input,true);
+     const saving=send&&canSave();
+     const text='Обзор изменений. '+difference(r,input,'token')+(input.pair&&!saving?pairNotice:'');
      const back=mark.back=placeButton('Назад',preview.id);
-     back.onclick=()=>{
+     function goBack(){
       if(review!==mark)return;
       release();syncReconcile();stage.focus?.();
-     };
-     timeBox.append(back);preview.textContent='Обзор изменений. '+text;
+     }
+     back.onclick=goBack;
+     if(saving){
+      const {start:newStart,end:newEnd}=r.after;
+      const field=!input.pair?'тему, место и время':input.title!==beforeSubject?'время и тему':'время и место';
+      const label=`Сохранить ${field}`,save=mark.save=placeButton(label,preview.id);
+      save.onclick=async function confirm(){
+       if(decidingNavigation()||review!==mark||!mark.token)return;
+       if(!mark.live()||!canSave()||checkingFields()||!currentReview(text)||
+          !validButton(save,label,confirm)||!validButton(back,'Назад',goBack)){
+        release();preview.textContent='Обзор устарел. Ничего не сохранено.';syncReconcile();return;
+       }
+       const confirmed=mark.token;mark.token=null;target.submitted=true;
+       await confirmChange(()=>sameOptionView(target),field,()=>send(confirmed),value=>{
+        difference(value,input,'verified');
+        return value.after.start===newStart&&value.after.end===newEnd;
+       });
+      };
+      timeBox.append(save);
+     }
+     timeBox.append(back);preview.textContent=text;
      mark.token=token;token=null;back.focus?.();
     }catch{
      if(mark.live()){
@@ -2095,25 +2528,35 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    !detail.hidden&&typeof api.personalDaysCheck==='function';
   const editable=['stage','discard','confirm'].every(k=>typeof daysEditor?.[k]==='function');
   const form=$('personalForm'),mailbox=$('owner'),description=detail.textContent;
-  const initialSubject=subject?.value,initialPlace=place?.value;
-  const clean=()=>subject?.value===initialSubject&&place?.value===initialPlace&&!erase?.checked&&!optionsDirty();
+  const clean=()=>subjectClean(target)&&place?.value===target.initialPlace&&!erase?.checked&&!optionsDirty();
   function release(token){
    if(token)try{Promise.resolve(daysEditor.discard(token)).catch(()=>{});}catch{}
   }
-  let box,reset,hasEdits,textChanged,syncRead,reading=false,request=null;
+  let box,reset,hasEdits,textChanged,syncRead,reading=false,request=null,pausedForMove=false;
   function clear(){
    if(!box)return;
+   pausedForMove=false;target.range=null;
    reset();box.hidden=true;box.remove?.();box=reset=hasEdits=textChanged=syncRead=null;
   }
   function sync(){
+   // При проверке ящика owner временно указывает не на владельца карточки.
+   if(checkingCardSwitch&&box&&!meetingWritesBlocked()&&!pageClosed){box.disabled=true;return;}
+   // Обзор перемещения отменяет сравнение, но не введённые даты.
+   if(deleteReview&&box&&card===target&&sameMailbox()&&!target.submitted){
+    reset();box.disabled=true;pausedForMove=true;return;
+   }
    if(!available())return clear();
+   if(pausedForMove&&box){
+    const {first,last}=target.range;
+    clear();build(first.value,last.value);
+   }
    if(!box)build();
    const blocked=busy||loading||!!pending||reviewBusy();
    box.disabled=blocked||reconciling;
    if(blocked||reconciling&&!reading)reset();
    syncRead?.();
   }
-  function build(){
+  function build(fromValue=start,toValue=originalLast){
    const group=box=document.createElement('fieldset'),legend=document.createElement('legend');
    legend.textContent=`Сравнение дат события на весь день · ${zoneId} (${timeZone})`;group.append(legend);
    function field(id,title,value){
@@ -2121,7 +2564,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     label.htmlFor=id;label.textContent=title;input.id=id;input.type='date';input.value=value;
     input.oninput=input.onchange=changed;group.append(label,input);return input;
    }
-   const first=field('pDaysFirst','День начала',start),last=field('pDaysLast','Последний день (включительно)',originalLast);
+   const first=field('pDaysFirst','День начала',fromValue),last=field('pDaysLast','Последний день (включительно)',toValue);
    const diff=document.createElement('p');diff.id='pDaysDiff';diff.setAttribute('role','status');
    const check=placeButton('Сравнить даты',diff.id);
    const notice=document.createElement('p');notice.id='pDaysWarning';notice.setAttribute('role','status');
@@ -2140,6 +2583,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     if(stage)stage.disabled=!clean();
     for(const button of [old?.save,old?.back])if(button){button.hidden=true;button.onclick=null;button.remove?.();}
     release(old?.token);
+    if(old)syncOptionResets();
    }
    function updateNotice(){
     restore.hidden=!hasEdits();
@@ -2156,6 +2600,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    }
    function changed(){
     if(box!==group)return;
+    cancelNavigation();
     invalidate();updateNotice();
     syncReconcile();
    }
@@ -2167,6 +2612,10 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    };
    const inGroup=n=>visible(n)&&Array.from(group.children).includes(n);
    const identified=(node,id)=>node.id===id&&(!$(id)||$(id)===node);
+   target.range={box:group,first,last,diff,input:changed,changed:hasEdits,token:()=>request?.token,
+    attached:()=>Array.from(panel.children).includes(group)&&inGroup(first)&&inGroup(last)&&
+     identified(first,'pDaysFirst')&&identified(last,'pDaysLast')&&inGroup(diff)&&identified(diff,'pDaysDiff'),
+    cancelPending(){if(request&&!request.token)invalidate();}};
    const sameForm=()=>!document.hidden&&$('personalForm')===form&&$('owner')===mailbox&&$('pBrowse')===panel&&
     $('pCandidate')===select&&$('pDetail')===detail&&detail.textContent===description&&
     $('pNewSubject')===subject&&$('pNewLocation')===place&&$('pClearLocation')===erase&&
@@ -2177,7 +2626,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    function compare(){return run(false);}
    function prepare(){return run(true);}
    async function run(staging){
-    if(request||check.onclick!==compare||check.disabled||!active())return;
+    if(decidingNavigation()||request||check.onclick!==compare||check.disabled||!active())return;
     if(staging&&(!clean()||stage.disabled||!sameForm()))return;
     const from=first.value,to=last.value,exclusive=recDate(to);
     if(!recDate(from)||from.startsWith('0000')||!exclusive||from>to||to==='9999-12-31'){
@@ -2197,10 +2646,10 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     }
     if(stage)stage.disabled=true;
     if(staging)target.descriptionDraft?.syncInput();
-    check.disabled=true;diff.textContent='';
+    check.disabled=true;diff.textContent='';syncOptionResets();
     let token;
     try{
-     const r=staging?await daysEditor.stage(...args):await api.personalDaysCheck(...args);
+     const r=staging?await runStage(()=>daysEditor.stage(...args),live):await api.personalDaysCheck(...args);
      if(staging)token=stageToken(r);
      if(!live()||!matches(r,staging?'token':null))throw Error();
      diff.textContent=summary;
@@ -2208,7 +2657,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
      const save=mark.save=placeButton('Сохранить даты',diff.id),back=mark.back=placeButton('Назад',diff.id);
      back.onclick=()=>{if(request===mark){invalidate();first.focus?.();}};
      save.onclick=async function confirm(){
-      if(request!==mark||!mark.token)return;
+      if(decidingNavigation()||request!==mark||!mark.token)return;
       if(!live()||!inGroup(save)||!inGroup(back)||save.disabled||save.onclick!==confirm||save.type!=='button'||
          save.textContent!=='Сохранить даты'||diff.textContent!==summary||diff.children.length||
          (save.getAttribute&&save.getAttribute('aria-describedby')!==diff.id))return invalidate();
@@ -2219,11 +2668,11 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
        'даты',()=>daysEditor.confirm(token),result=>matches(result,'verified'));
      };
      group.append(save,back);mark.token=token;
-    }catch{
+    }catch(error){
      release(token);
-     if(live())diff.textContent=(staging?'Не удалось подготовить даты.':'Не удалось сверить даты.')+' Обновите список и откройте событие заново. Ничего не сохранено.';
+     if(live())diff.textContent=error===stageRefused?notSent:(staging?'Не удалось подготовить даты.':'Не удалось сверить даты.')+' Обновите список и откройте событие заново. Ничего не сохранено.';
     }finally{
-     if(request===mark&&!mark.token){request=null;check.disabled=false;if(stage)stage.disabled=!clean();}
+     if(request===mark&&!mark.token){request=null;check.disabled=false;if(stage)stage.disabled=!clean();syncOptionResets();}
      if(staging)target.descriptionDraft?.syncInput();
     }
     if(request===mark&&mark.token)mark.back.focus?.();
@@ -2239,7 +2688,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     };
     textChanged();
     legend.textContent=`Сравнение и сохранение дат события на весь день · ${zoneId} (${timeZone})`;
-   }
+   }else updateNotice();
    if(typeof api.personalDaysReconcile==='function'){
     outcome=document.createElement('p');outcome.id='pDaysReconcileStatus';outcome.setAttribute('role','status');
     const read=placeButton('Проверить сохранение дат без повтора',outcome.id);
@@ -2268,7 +2717,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     };
    }
   }
-  return {sync,clear,get reviewing(){return !!request?.staging;},dirty:()=>!!hasEdits?.(),textChanged:()=>textChanged?.()};
+  return {sync,clear,get checking(){return !!request;},get reviewing(){return !!request?.staging;},dirty:()=>!!hasEdits?.(),textChanged:()=>textChanged?.()};
  }
  function validMinute(value){
   return typeof value==='string'&&/^(?!0000)\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)&&!!recDate(value.slice(0,10));
@@ -2293,6 +2742,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   const active=()=>current()&&checkTime.onclick===compare&&!timeBox.hidden&&!timeBox.disabled;
   function changed(){
    if(checkTime.onclick!==compare)return;
+   cancelNavigation();
    schedule?.reset();
    if(timeReviewBusy()){refreshTime();return;}
    timeRequest=null;timeDiff.textContent='';syncReconcile();
@@ -2307,7 +2757,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   }
   function compare(){return requestTime(null);}
   async function requestTime(stage){
-   if(!active()||timeRequest||timeToken||schedule?.reviewing)return;
+   if(decidingNavigation()||!active()||timeRequest||timeToken||schedule?.reviewing)return;
    if(stage&&(stage!==timeStage||meetingWritesBlocked()||reviewBusy()||confirming||reconciling||optionsDirty()))return;
    const from=fromTime.value,to=toTime.value;
    if(!validMinute(from)||!validMinute(to)||from>=to){
@@ -2320,7 +2770,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    syncReconcile();timeDiff.textContent=stage?'Готовим обзор…':'';
    let token;
    try{
-    const r=stage?await api.personalTimeStage(...args):await api.personalTimePreview(...args);
+    const r=stage?await runStage(()=>api.personalTimeStage(...args),()=>timeRequest===request&&live()&&!descriptionDirty()):await api.personalTimePreview(...args);
     if(stage)token=stageToken(r);
     if(timeRequest!==request||!live()||stage&&descriptionDirty()){discardTime(token);return;}
     const summary=comparison(r,from,to,stage?'token':null);
@@ -2329,25 +2779,24 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     const save=placeButton('Сохранить время','pTimeDiff'),back=placeButton('Назад','pTimeDiff');
     timeDiff.textContent=`Ящик: ${owner} · Зона: ${zoneId} (${timeZone}). ${summary} Без приглашений и без изменения других полей. Изменения ещё не сохранены.`;
     back.onclick=()=>{if(live()&&timeToken===token){changed();fromTime.focus?.();}};
-    save.onclick=async()=>{
-     if(!live()||timeToken!==token||confirming||reconciling||optionsDirty())return;
+    bindPartial('время',timeActions,timeDiff,save,back,()=>live()&&timeToken===token,()=>{
      timeToken=null;
-     await confirmChange(current,'время',()=>api.personalTimeConfirm(token),result=>{
+     return confirmChange(current,'время',()=>api.personalTimeConfirm(token),result=>{
       comparison(result,from,to,'verified');
       return result.after.start===newStart&&result.after.end===newEnd;
      });
-    };
+    });
     timeActions.replaceChildren(save,back);timeToken=token;back.focus?.();
    }catch(error){
     discardTime(token);
-    if(timeRequest===request&&live())timeDiff.textContent=error?.code==='InvalidDraft'
+    if(timeRequest===request&&live())timeDiff.textContent=error===stageRefused?notSent:errorCode(error)==='InvalidDraft'
      ?'Не удалось сверить время. Проверьте, не пропущен ли час и не повторяется ли он при переводе часов. Ничего не сохранено.'
      :'Не удалось сверить время. Обновите список и откройте событие заново. Ничего не сохранено.';
    }finally{
     if(timeRequest===request){timeRequest=null;syncReconcile();}
    }
   }
-  timeHint.textContent=`Введите время в часовом поясе события: ${zoneId} (${timeZone}). Сверка не сохраняет изменения. Если перенос доступен, проверьте обе границы и смещения, затем подтвердите сохранение отдельно.`;
+  timeHint.textContent=`Введите время в часовом поясе события: ${zoneId} (${timeZone}). Сверка не сохраняет изменения. Если перенос доступен, перед сохранением проверьте обе границы и смещения.`;
   fromTime.value=first.value;toTime.value=last.value;
   fromTime.oninput=fromTime.onchange=toTime.oninput=toTime.onchange=changed;
   checkTime.onclick=compare;timeBox.hidden=false;
@@ -2375,7 +2824,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
  }
  function sync(){
   panel.hidden=$('personalForm').hidden;
-  const disabled=busy||!!(pendingSwitch&&!pendingSwitch.description)||!!pending||panel.hidden||!ownerKey()||bound!==ownerKey()+'|personal';
+  const disabled=busy||!!(pendingSwitch&&!pendingSwitch.checkCard)||!!pending||panel.hidden||!ownerKey()||bound!==ownerKey()+'|personal';
   list.disabled=disabled||loading;
   pSearch.disabled=disabled||!source.size;
   select.disabled=disabled||!intervals.size;
@@ -2389,8 +2838,13 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   syncReconcile();
  }
  function clear(all=true){
+  clearEditLookup();
+  clearMoveLookup();
+  dismiss();
   card?.descriptionDraft?.clear();
   card?.days?.clear();
+  // Сброс обзора дат может повторно синхронизировать действия старой карточки.
+  clearPrevious();
   generation++;loading=false;card=null;
   resetDeleteReview();
   clearTime();
@@ -2415,8 +2869,91 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(source.size&&!intervals.size)status.textContent='Нет совпадений по теме.';
   sync();
  }
+ function bindPartial(field,box,summary,save,back,live,proceed){
+  const target=card,content=detail.textContent,text=summary.textContent,label=save.textContent,goBack=back.onclick;
+  const boxId=box.id,summaryId=summary.id;
+  const allowed=()=>card===target&&!confirming&&!reconciling&&live(confirm)&&!optionsDirty()&&!target.days?.dirty();
+  // Скрытый или отсоединённый редактор не должен превращать частичную запись в обычную.
+  const attached=()=>$('pBrowse')===panel&&$('pDetail')===detail&&
+   subjectBound(target)&&
+   (!place?.oninput||$('pNewLocation')===place&&$('pClearLocation')===erase&&[placeBox,place,erase].every(visible))&&
+   (!target.range||target.expected.allDay||target.range.attached()&&[timeBox,fromTime,toTime].every(visible));
+  const active=()=>attached()&&!target.submitted&&target.current()&&!pageClosed&&!document.hidden&&!busy&&!loading&&!pending&&
+   !pendingSwitch&&!checkingCardSwitch&&!meetingWritesBlocked()&&!deleteReview&&!schedule?.reviewing&&
+   [panel,detail,$('personalForm'),box,summary,save,back].every(visible)&&detail.textContent===content&&!detail.children.length&&
+   box.id===boxId&&(!boxId||$(boxId)===box)&&summary.id===summaryId&&(!summaryId||$(summaryId)===summary)&&
+   summary.textContent===text&&!summary.children.length&&(!panel.contains||[detail,box,summary].every(node=>panel.contains(node)))&&
+   [save,back].every(node=>Array.from(box.children).includes(node)&&node.type==='button'&&!node.disabled&&!node.children.length)&&
+   save.onclick===confirm&&save.textContent===label&&back.onclick===goBack&&back.textContent==='Назад';
+  function confirm(){
+   if(decidingNavigation()||!allowed()||!active())return;
+   const saved={'тему':['темы'],'место':['места'],'время':[],'тему и место':['темы','места']}[field];
+   const lost=textChanges().filter(name=>!saved.includes(name));
+   if(field!=='время'&&!target.expected.allDay&&rangeDirty())lost.push('времени');
+   if(!lost.length)return proceed();
+   const unchanged=switchSnapshot(),action=`Сохранить только ${field}`;
+   const inputs=[subject,place,erase,fromTime,toTime].filter(Boolean).map(node=>{
+    const {oninput,onchange,disabled}=node,shown=visible(node);
+    return ()=>node.oninput===oninput&&node.onchange===onchange&&node.disabled===disabled&&visible(node)===shown;
+   });
+   ask('pPartial',`Несохранённые изменения ${joinChanges(lost)} будут потеряны. ${action}?`,action,
+    ()=>active()&&unchanged()&&inputs.every(check=>check())&&allowed(),proceed,()=>save.focus?.());
+  }
+  save.onclick=confirm;
+ }
  function navigate(action,proceed){
-  return descriptionDirty()?card.descriptionDraft.navigate(action,proceed):proceed();
+  if(!cardDirty())return proceed();
+  // change и input приходят уже с новым значением. Вернём выбор до проверки обзора.
+  const target=card,description=target.descriptionDraft,joint=scheduleDirty(),hasDescription=descriptionDirty();
+  const changes=fieldChanges()||(joint?'темы, места и времени':'');
+  select.value=target.id;pSearch.value=target.filter;
+  cancelCardSwitch();dismiss();
+  cancelMoveForNavigation();
+  const form=$('personalForm'),mailbox=$('owner'),content=detail.textContent;
+  const fields={pNewSubject:subject,pNewLocation:place,pClearLocation:erase,pNewStart:fromTime,pNewEnd:toTime};
+  const active=()=>card===target&&target.current()&&!target.submitted&&!pageClosed&&!confirming&&!busy&&!pending&&
+   !pendingSwitch&&!checkingCardSwitch&&!loading&&!deleteReview&&!document.hidden&&
+   $('personalForm')===form&&$('owner')===mailbox&&$('pBrowse')===panel&&$('pDetail')===detail&&
+   $('pCandidate')===select&&$('pSearch')===pSearch&&$('pList')===list&&$('pOpen')===open&&
+   [form,panel,detail].every(visible)&&detail.textContent===content&&pSearch.value===target.filter&&
+   (!hasDescription||description.active())&&(!joint||!draft.hidden&&!placeBox.hidden&&!timeBox.hidden&&
+    Object.entries(fields).every(([id,node])=>$(id)===node));
+  if(!active())return;
+  const unchanged=switchSnapshot();
+  const loss=changes?`Несохранённые изменения ${changes}${hasDescription?', а также описания':''} будут потеряны.`:
+   'Несохранённое описание будет потеряно.';
+  const question=`${loss} ${action}?`,label=changes?'Отбросить изменения и продолжить':'Отбросить описание и продолжить';
+  ask('pDescription',question,label,()=>active()&&unchanged(),proceed,()=>{
+   (hasDescription?description.edit:rangeDirty()?target.range.first:changedOptions()[0]?.inputs[0]??
+    (changes==='места'?erase.checked?erase:place:subject))?.focus?.();
+  });
+ }
+ function ask(prefix,question,label,validAction,proceed,restoreFocus){
+  const notice=warning=document.createElement('div'),message=document.createElement('p');
+  if(prefix==='pMove')deleteReview.notice=notice;
+  const actionId=prefix+(prefix==='pPartial'?'Save':'Drop');
+  message.id=prefix+'Warning';message.setAttribute?.('role','alert');message.textContent=question;
+  const stay=placeButton('Остаться',message.id),drop=placeButton(label,message.id);
+  stay.id=prefix+'Stay';drop.id=actionId;
+  function keep(){
+   if(warning!==notice)return;
+   dismiss();syncReconcile();restoreFocus();
+  }
+  stay.onclick=keep;
+  drop.onclick=function accept(){
+   if(warning!==notice)return;
+   const valid=validAction()&&[notice,message,stay,drop].every(visible)&&
+    Array.from(panel.children).includes(notice)&&notice.children.length===3&&
+    [message,stay,drop].every((node,i)=>notice.children[i]===node&&!node.children.length&&($(node.id)??node)===node)&&
+    attribute(message,'role','alert')&&
+    [stay,drop].every(node=>node.type==='button'&&!node.disabled&&attribute(node,'aria-describedby',message.id))&&
+    message.id===prefix+'Warning'&&message.textContent===question&&stay.id===prefix+'Stay'&&
+    stay.textContent==='Остаться'&&stay.onclick===keep&&drop.id===actionId&&drop.textContent===label&&drop.onclick===accept;
+   dismiss();
+   if(valid)return proceed();
+   syncReconcile();
+  };
+  notice.append(message,stay,drop);panel.append(notice);schedule?.pauseSave(true);syncReconcile();stay.focus?.();
  }
  function applyFilter(event){
   if(pSearch.disabled||event?.isComposing)return;
@@ -2434,7 +2971,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   const key=ownerKey();
   if(!listing)select.value=id;
   clear(listing);loading=true;sync();
-  const mark=generation,current=()=>mark===generation&&key===ownerKey()&&bound===key+'|personal'&&(!pendingSwitch||!!pendingSwitch.description)&&tab()==='personal'&&(listing||select.value===id);
+  const mark=generation,current=()=>mark===generation&&key===ownerKey()&&bound===key+'|personal'&&(!pendingSwitch||!!pendingSwitch.checkCard)&&tab()==='personal'&&(listing||select.value===id);
   status.textContent=listing?'Читаем кэш…':'Проверяем событие в Exchange…';
   try{
    if(listing){
@@ -2479,13 +3016,28 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     showSubject(v,key,id,current);
     showLocation(v,key,id,current);
     const bounds=showTime(v,key,id,current);
-    card={key,id,owner:v.owner,current,revision:v.revision,beforeLocation:v.location,beforeBusy:v.busy,beforeReminder,beforeSensitivity:v.sensitivity,beforeCategories,
+    card={key,id,filter:pSearch.value,owner:v.owner,current,revision:v.revision,beforeLocation:v.location,beforeBusy:v.busy,beforeReminder,beforeSensitivity:v.sensitivity,beforeCategories,
+     initialSubject:subject?.value,initialPlace:place?.value,subjectInput:subject?.oninput,
      expected:{owner:v.owner,subject:v.subject,start:v.start,end:v.end,allDay:checked.allDay}};
-    if(editableReminder||editableSensitivity||editableCategories||editableDetails)card.optionView={form:$('personalForm'),mailbox:$('owner'),description:detail.textContent};
+    card.optionView={form:$('personalForm'),mailbox:$('owner'),description:detail.textContent};
+    card.localResets=[];
+    if(refreshPlace)bindLocalReset(card,'Вернуть исходное место','pLocationHint',{
+     pLocationDraft:placeBox,pNewLocation:place,pClearLocation:erase,pCheckLocation:checkPlace,pLocationDiff:placeDiff
+    },card.initialPlace,false);
+    if(refreshTime&&bounds)bindLocalReset(card,'Вернуть исходное время','pTimeHint',{
+     pTimeDraft:timeBox,pNewStart:fromTime,pNewEnd:toTime,pCheckTime:checkTime,pTimeDiff:timeDiff
+    },bounds.first.value,bounds.last.value);
     if(editableBusy||editableReminder||editableSensitivity||editableCategories||editableDetails||editableDescription)card.neighbours=['pNewSubject','pNewLocation','pNewStart','pNewEnd'].map(name=>[name,$(name),$(name)?.value]);
-    if(bounds)showSchedule(card,bounds);
+    if(bounds){
+     card.range={box:timeBox,first:fromTime,last:toTime,diff:timeDiff,input:fromTime.oninput,token:()=>timeToken,
+      changed:()=>fromTime.value!==bounds.first.value||toTime.value!==bounds.last.value,
+      attached:()=>$('pTimeDraft')===timeBox&&$('pNewStart')===fromTime&&$('pNewEnd')===toTime&&$('pTimeDiff')===timeDiff,
+      cancelPending(){if(timeRequest){timeRequest=null;timeDiff.textContent='';syncReconcile();}}};
+     showSchedule(card,bounds);
+    }
     card.days=showDays(v,card);
     card.descriptionDraft=showDescription(v.description,card);
+    card.moveBound=moveCardBinding(card);
    }
   }catch{
    if(!current())return;
@@ -2503,13 +3055,180 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   return navigate('Изменить выбор записи',()=>{select.value=id;clear(false);});
  };
  function checkDescriptionOwner(){
+  if(card&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())clearPrevious();
+  if(editLookup&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())clearEditLookup(editUnavailable);
+  if(moveLookup&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())clearMoveLookup(moveUnavailable);
   if(card?.descriptionDraft&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())card.descriptionDraft.clear();
  }
- return {clear,sync,checkDescriptionOwner,descriptionDirty,get scheduleReview(){return !!schedule?.reviewing;},switchSnapshot:()=>card.descriptionDraft.switchSnapshot(),refreshWriteMode:()=>{
+ function textChanges(){
+  if(!card||card.submitted||confirming||!visible(panel)||!visible(detail))return [];
+  const title=canCompare&&subject.oninput&&visible(draft)&&visible(subject)&&
+   (subject.value!==card.initialSubject||reviewToken||detailsReview);
+  const location=hasPlace&&place.oninput&&visible(placeBox)&&
+   (visible(place)&&(place.value!==card.initialPlace||placeToken||detailsReview)||visible(erase)&&erase.checked);
+  return [title&&'темы',location&&'места'].filter(Boolean);
+ }
+ function rangeDirty(){
+  const range=card?.range;
+  return !!range&&!card.submitted&&!confirming&&[panel,detail,range.box,range.first,range.last].every(visible)&&
+   !!(range.changed()||range.token());
+ }
+ function optionFields(){
+  return [
+   {name:'занятости',box:busyBox,inputs:[newBusy],dirty:busyDirty,review:busyReview,summary:busyDiff,reset:resetBusyReview,
+    editable:editableBusy,label:'Вернуть исходную занятость',hint:'pBusyHint',original:t=>[t.beforeBusy]},
+   {name:'напоминания',box:reminderBox,inputs:[mode,minutes],dirty:reminderDirty,review:reminderReview,summary:reminderDiff,reset:resetReminderReview,
+    editable:editableReminder,label:'Вернуть исходное напоминание',hint:'pEditReminderHint',original:t=>t.beforeReminder==='off'?['off','']:['on',t.beforeReminder]},
+   {name:'конфиденциальности',box:sensitivityBox,inputs:[editSensitivity],dirty:sensitivityDirty,review:sensitivityReview,summary:sensitivityDiff,reset:resetSensitivityReview,
+    editable:editableSensitivity,label:'Вернуть исходную конфиденциальность',hint:'pEditSensitivityHint',original:t=>[t.beforeSensitivity]},
+   {name:'категорий',box:categoriesBox,inputs:[editCategories],dirty:categoriesDirty,review:categoriesReview,summary:categoriesDiff,reset:resetCategoriesReview,
+    editable:editableCategories,label:'Вернуть исходные категории',hint:'pEditCategoriesHint',original:t=>[t.beforeCategories.join('\n')]}
+  ];
+ }
+ function canRestoreOption(target){
+  return optionAvailable(target)&&sameOptionView(target)&&!decidingNavigation()&&!$('writeWarning')?.textContent&&
+   !busy&&!loading&&!pending&&!reconciling&&!reviewBusy()&&!checking&&!checkingPlace&&!checkingDelete&&!timeRequest&&
+   !detailsRequest&&!busyRequest&&!reminderRequest&&!sensitivityRequest&&!categoriesRequest&&
+   !schedule?.checking&&!target.descriptionDraft?.checking&&!target.days?.checking;
+ }
+ const resets=new Map();
+ function bindLocalReset(target,label,description,fields,before,after){
+  const box=fields.pLocationDraft||fields.pTimeDraft,location=box===placeBox;
+  const first=location?place:fromTime,last=location?erase:toTime,check=location?checkPlace:checkTime;
+  const hint=$(description);
+  if(!box.append||!hint||box.hidden)return;
+  const changed=first.oninput,compare=check.onclick,button=placeButton(label,description);
+  const nodes=Object.entries({...fields,[description]:hint});
+  box.append(button);resets.set(box,button);
+  // У места второй ввод — флажок, при его установке текстовое поле недоступно.
+  const second=()=>location?!!last.checked:last.value;
+  const active=()=>!pendingSwitch&&!target.days?.reviewing&&canRestoreOption(target)&&
+   !box.disabled&&!last.disabled&&!!first.disabled===(location&&second())&&
+   (first.value!==before||second()!==after)&&changed&&first.oninput===changed&&last.onchange===changed&&
+   (location||first.onchange===changed&&last.oninput===changed)&&check.onclick===compare&&
+   detail.textContent===target.optionView.description&&[target.optionView.form,target.optionView.mailbox,panel,select,detail].every(visible)&&
+   panel.contains?.(box)!==false&&nodes.every(([id,node])=>$(id)===node&&visible(node)&&
+    (node===box||box.contains?.(node)!==false));
+  target.localResets.push(reviewing=>{
+   button.hidden=reviewing||meetingWritesBlocked();
+   const raw=first.value,other=second(),enabled=!button.hidden&&active();
+   button.disabled=!enabled;
+   button.onclick=function restore(){
+    if(!enabled||document.hidden||button.onclick!==restore||resets.get(box)!==button||button.disabled||!visible(button)||
+       button.type!=='button'||button.textContent!==label||!attribute(button,'aria-describedby',description)||
+       !Array.from(box.children).includes(button)||first.value!==raw||second()!==other||!active())return;
+    first.value=before;
+    if(location)last.checked=false;else last.value=after;
+    changed();first.focus?.();
+   };
+  });
+ }
+ function syncOptionResets(){
+  const target=card;
+  if(!target||target.submitted||pageClosed){
+   for(const button of resets.values())removeDetailsButton(button);
+   resets.clear();return;
+  }
+  const allowed=canRestoreOption(target),reviewing=reviewBusy()||!!target.days?.reviewing;
+  syncDirectLookup(target,reviewing);
+  for(const syncReset of target.localResets)syncReset(reviewing);
+  for(const {box,inputs,dirty,summary,editable,label,hint,original} of optionFields()){
+   if(!editable)continue;
+   const field=inputs[0],changed=field?.oninput;
+   let button=resets.get(box);
+   if(!button){
+    if(!changed||!box?.append||box.hidden)continue;
+    button=placeButton(label,hint);box.append(button);resets.set(box,button);
+   }
+   const enabled=allowed&&!!changed&&!box.disabled&&!field.disabled&&dirty();
+   button.hidden=reviewing;button.disabled=!enabled;
+   const raw=inputs.map(node=>node.value);
+   // Каждый ввод получает свой обработчик, даже если значение снова то же самое.
+   button.onclick=function restore(){
+    if(!enabled||document.hidden||resets.get(box)!==button||button.onclick!==restore||button.disabled||!canRestoreOption(target)||!dirty()||
+       box.disabled||field.disabled||button.type!=='button'||button.textContent!==label||!attribute(button,'aria-describedby',hint)||
+       !visible(button)||!Array.from(box.children).includes(button)||!Array.from(panel.children).includes(box)||
+       detail.textContent!==target.optionView.description||![target.optionView.form,target.optionView.mailbox,panel,select,detail].every(visible)||
+       ![box,summary,...inputs].every(node=>visible(node)&&$(node.id)===node)||
+       !inputs.every((node,i)=>node.oninput===changed&&node.onchange===changed&&node.value===raw[i]&&
+        (box.contains?box.contains(node):Array.from(box.children).includes(node))))return;
+    const values=original(target);
+    inputs.forEach((node,i)=>{node.value=values[i];});
+    changed();field.focus?.();
+   };
+  }
+ }
+ function changedOptions(){
+  if(!card||card.submitted||confirming||!visible(panel)||!visible(detail))return [];
+  return optionFields().filter(({box,inputs,dirty,review})=>visible(box)&&inputs.every(visible)&&(dirty()||review?.token));
+ }
+ function fieldChanges(){
+  const changes=[...textChanges(),rangeDirty()&&(card.expected.allDay?'дат':'времени'),
+   ...changedOptions().map(field=>field.name)].filter(Boolean);
+  return joinChanges(changes);
+ }
+ function joinChanges(changes){
+  return changes.length>1?changes.slice(0,-1).join(', ')+' и '+changes.at(-1):changes[0]||'';
+ }
+ const scheduleDirty=()=>!!schedule?.dirty();
+ const editsDirty=()=>scheduleDirty()||!!fieldChanges();
+ const cardDirty=()=>descriptionDirty()||editsDirty();
+ function textSnapshot(changes){
+  const target=card,range=target.range,version=++textVersion;
+  // Отзываем только подготовку. Токен готового обзора остаётся у карточки.
+  range?.cancelPending();
+  for(const {review,summary,reset} of optionFields())if(review&&!review.token){
+   reset();summary.textContent='';syncReconcile();
+  }
+  if(detailsRequest){
+   checkDetails.onclick=null;removeDetailsButton(detailsStage);detailsStage=null;
+   invalidateDetails();syncDetails();
+  }
+  const nodes={personalForm:$('personalForm'),owner:$('owner'),pBrowse:panel,pDetail:detail,pCandidate:select,pSearch,
+   pSubjectDraft:draft,pNewSubject:subject,pLocationDraft:placeBox,pNewLocation:place,pClearLocation:erase,
+   pTimeDraft:timeBox,pNewStart:fromTime,pNewEnd:toTime};
+  const options=optionFields().map(({box,inputs,review,summary})=>{
+   if(!visible(box)&&!review)return ()=>true;
+   for(const node of [box,...inputs,summary])if(node)nodes[node.id]=node;
+   const raw=inputs.map(node=>node?.value),token=review?.token,text=summary?.textContent;
+   const buttons=[review?.save,review?.back].filter(Boolean).map(node=>[node,node.onclick,node.textContent]);
+   return ({review:current})=>inputs.every((node,i)=>node?.value===raw[i])&&current===review&&current?.token===token&&
+    (!token||visible(summary)&&summary.textContent===text&&!summary.children.length&&Array.from(box.children).includes(summary)&&
+     buttons.every(([node,handler,label])=>visible(node)&&Array.from(box.children).includes(node)&&
+      node.onclick===handler&&node.textContent===label&&!node.children.length));
+  });
+  const values=()=>JSON.stringify([detail.textContent,subject?.value,place?.value,erase?.checked,fromTime?.value,toTime?.value,
+   range?.first.value,range?.last.value,range?.token(),range?.token()&&range.diff.textContent,reviewToken,placeToken,detailsReview?.token,
+   personalFields(),personalDateValues(),personalRecFormState()]);
+  const initial=values();
+  return ()=>card===target&&!pageClosed&&!pending&&tab()==='personal'&&bound===target.key+'|personal'&&
+   personalMail.get(target.key)?.toLowerCase()===target.owner.toLowerCase()&&
+   Object.entries(nodes).every(([id,node])=>$(id)===node)&&select.value===target.id&&pSearch.value===target.filter&&
+   optionFields().every((field,i)=>options[i](field))&&target.range===range&&(!range||range.attached())&&
+   version===textVersion&&changes===fieldChanges()&&initial===values();
+ }
+ // Возврат выбора для вопроса не должен оживлять старую кнопку удаления.
+ function cancelMoveForNavigation(){
+  clearPrevious();
+  clearEditLookup(editUnknown);
+  clearMoveLookup();
+  if(deleteReview){resetDeleteReview();sync();}
+ }
+ function switchSnapshot(){
+  dismiss();cancelMoveForNavigation();
+  const changes=fieldChanges(),text=changes?textSnapshot(changes):null;
+  const description=descriptionDirty()?card.descriptionDraft.switchSnapshot():null;
+  const joint=scheduleDirty()?schedule.switchSnapshot():null;
+  return ()=>!!description===descriptionDirty()&&!!joint===scheduleDirty()&&!!text===!!fieldChanges()&&(!text||text())&&
+   (!description||description())&&(!joint||joint());
+ }
+ return {clear,sync,listPublished,syncOptionResets,checkDescriptionOwner,descriptionDirty,editsDirty,cardDirty,switchSnapshot,get scheduleReview(){return !!schedule?.reviewing;},refreshWriteMode:()=>{
+  if(meetingWritesBlocked()){clearPrevious();clearEditLookup(editUnavailable);clearMoveLookup(moveUnavailable);}
   refreshSubject?.();refreshPlace?.();refreshTime?.();
   if(deleteStart)sync();else syncReconcile();
  }};
 }
+const nativePairEditor=personalSchedulePairEditor();
 const personalBrowser=bindPersonalBrowser();
 function bindPersonalRecovery(){
  const views=[bindRecoveryList(false),bindRecoveryList(true)].filter(Boolean);
@@ -2517,16 +3236,18 @@ function bindPersonalRecovery(){
  const clear=()=>views.forEach(view=>view.clear());
  if(typeof window!=='undefined')window.addEventListener('pagehide',clear);
  $('personalForm')?.addEventListener?.('reset',clear);
- return {sync:()=>views.forEach(view=>view.sync()),clear};
+ const section=edit=>views.find(view=>view.edit===edit);
+ const beginConfirm=(edit,key)=>section(edit)?.beginConfirm(key);
+ const found=(key,id,field)=>section(field!=='delete')?.invalidate(key,id,field);
+ return {sync:()=>views.forEach(view=>view.sync()),clear,beginConfirm,found};
 }
-function bindRecoveryList(edit){
- const box=edit?$('pEditRecovery'):$('pRecovery'),list=edit?$('pEditPendingList'):$('pPendingList'),choice=edit?$('pEditPendingChoice'):$('pPendingChoice');
- const check=edit?$('pEditPendingCheck'):$('pPendingCheck'),clear=edit?$('pEditPendingClear'):$('pPendingClear'),status=edit?$('pEditPendingStatus'):$('pPendingStatus');
- if(!box||!list||!choice?.replaceChildren||!check||!clear||!status)return;
- const fields=new Map([
+function personalRecoveryFields(){
+ return new Map([
   ['subject',['Тема','personalSubjectReconcile','Сверка темы недоступна.']],
   ['location',['Место','personalLocationReconcile','Сверка места недоступна.']],
   ['details',['Тема и место','personalDetailsReconcile','Сверка темы и места недоступна.']],
+  ['schedule',['Тема, место и время','personalScheduleReconcile','Сверка темы, места и времени недоступна.']],
+  ['schedulePair',['Время и тема или место','personalSchedulePairReconcile','Сверка времени и темы или места недоступна.']],
   ['time',['Время','personalTimeReconcile','Сверка времени недоступна.']],
   ['days',['Даты','personalDaysReconcile','Сверка дат недоступна.']],
   ['busy',['Занятость','personalBusyReconcile','Сверка занятости недоступна.']],
@@ -2534,6 +3255,12 @@ function bindRecoveryList(edit){
   ['sensitivity',['Конфиденциальность','personalSensitivityReconcile','Сверка конфиденциальности недоступна.']],
   ['categories',['Категории','personalCategoriesReconcile','Сверка категорий недоступна.']]
  ]);
+}
+function bindRecoveryList(edit){
+ const box=edit?$('pEditRecovery'):$('pRecovery'),list=edit?$('pEditPendingList'):$('pPendingList'),choice=edit?$('pEditPendingChoice'):$('pPendingChoice');
+ const check=edit?$('pEditPendingCheck'):$('pPendingCheck'),clear=edit?$('pEditPendingClear'):$('pPendingClear'),status=edit?$('pEditPendingStatus'):$('pPendingStatus');
+ if(!box||!list||!choice?.replaceChildren||!check||!clear||!status)return;
+ const fields=personalRecoveryFields();
  const ready=()=>edit?typeof api.personalEditPending==='function':
   typeof api.personalDeletePending==='function'&&typeof api.personalDeleteReconcile==='function';
  const outcomes=new Map([['unchanged','Исходное событие не изменилось.'],['changed','Исходное событие изменилось.'],
@@ -2542,6 +3269,7 @@ function bindRecoveryList(edit){
  const noun=edit?'изменений':'перемещений';
  const attached=()=>[box,list,choice,check,clear,status].every(node=>node.isConnected!==false);
  const ids=new Map();
+ const confirming=new Set();
  let request=null,activeKey='',selected='';
  function available(key){
   const mail=selectorMail.get(key);
@@ -2552,15 +3280,38 @@ function bindRecoveryList(edit){
  function reset(){
   request=null;ids.clear();choice.replaceChildren();choice.value=selected='';if(status.textContent)status.textContent='';
  }
+ function invalidate(key,id,field){
+  if(activeKey===key&&ownerKey()===key){
+   const stale=request||ids.size||status.textContent;
+   if(id){
+    if(!stale||!available(key))return;
+    if(!request&&Array.from(ids.values()).some(row=>row.id===id&&(!edit||row.field===field)))return;
+   }
+   reset();
+   if(stale&&available(key))status.textContent=edit?
+    'Список мог измениться. Нажмите „Показать неподтверждённые изменения“.':
+    'Список мог измениться. Нажмите „Показать неподтверждённые перемещения“.';
+   sync();
+  }
+ }
+ function beginConfirm(key){
+  if(!key)return;
+  confirming.add(key);
+  invalidate(key);
+  return ()=>{
+   confirming.delete(key);
+   if(activeKey===key&&ownerKey()===key)sync();
+  };
+ }
  function sync(){
   const key=ownerKey();box.hidden=!available(key);
   if(box.hidden||key!==activeKey)reset();
   activeKey=key;
-  const blocked=box.hidden||busy;
+  const blocked=box.hidden||busy||confirming.has(key);
   list.disabled=blocked||!!request;choice.disabled=list.disabled||!ids.size;
   check.disabled=choice.disabled||!ids.has(selected);clear.disabled=blocked||(!request&&!status.textContent&&!ids.size);
   // Сохранённые обработчики не должны работать с новым списком или выбором.
-  const live=()=>!busy&&available(key)&&!box.hidden;
+  const live=()=>!busy&&!confirming.has(key)&&available(key)&&!box.hidden;
   list.onclick=function load(){if(list.onclick===load&&live()&&!list.disabled)return read(key);};
   clear.onclick=function dismiss(){if(clear.onclick===dismiss&&live()&&!clear.disabled){reset();sync();}};
   choice.onchange=function choose(){
@@ -2606,13 +3357,19 @@ function bindRecoveryList(edit){
    if(request!==mark||!available(key))return;
    if(typeof result?.owner!=='string'||result.owner.toLowerCase()!==selectorMail.get(key).toLowerCase())throw Error();
    if(id&&(result.verified!==false||!outcomes.has(result.state)))throw Error();
-   status.textContent=(id?outcomes.get(result.state):render(result.items))+note;
+   let message=id?outcomes.get(result.state):render(result.items);
+   if(edit&&id&&result.state==='target-present'){
+    if(field==='schedule')message='Тема, место и время совпадают с запрошенными.';
+    if(field==='schedulePair')message='Итоговые значения совпадают с запрошенными.';
+   }
+   status.textContent=message+note;
+   if(!id&&ids.size)personalBrowser?.listPublished(key,ids.values());
   }catch{
    if(request===mark&&available(key))status.textContent=(id?'Не удалось сверить событие.':'Не удалось получить список.')+note;
   }finally{if(request===mark){request=null;sync();}}
  }
  function clearView(){reset();sync();}
- return {sync,clear:clearView};
+ return {edit,beginConfirm,invalidate,sync,clear:clearView};
 }
 const personalRecovery=bindPersonalRecovery();
 function personalFields(){const o={};for(const k of pText)o[k]=$(k).value;o.pAllDay=!!$('pAllDay').checked;o.pBusy=$('pBusy').value;o.pSensitivity=$('pSensitivity').value;return o;}
@@ -2650,16 +3407,17 @@ function setMeetingTimes(times,f){
 }
 function applyDraft(){if(bound&&bound.endsWith('|personal')){applyPersonalDraft();return;}const f=drafts.get(bound);for(const k of ['subject','body','location','required','optional','resources','reminder','categories'])$(k).value=f?String(f[k]===undefined?'':f[k]):'';setMeetingTimes(f?.defaultTimes??defaultTimes(),f);$('busy').value=f&&f.busy?f.busy:'Busy';$('sensitivity').value=f&&f.sensitivity?f.sensitivity:'Normal';if(tab()==='new'){restoreMeetingDates(f);restoreRecForm(f?.recForm);}}
 function hideSwitch(){$('switchNotice').hidden=true;$('switchText').textContent='';$('switchConfirm').onclick=()=>{};}
-let checkingDescriptionSwitch=false;
-function cancelDescriptionSwitch(){
- if(pendingSwitch?.description){pendingSwitch=null;hideSwitch();}
+let checkingCardSwitch=false;
+function cancelCardSwitch(){
+ if(pendingSwitch?.checkCard){pendingSwitch=null;hideSwitch();personalBrowser?.syncOptionResets();}
 }
 function warnSwitch(next,text,stayLabel){
  pendingSwitch=next;$('switchText').textContent=text;
+ if(next.checkCard)personalBrowser?.syncOptionResets();
  $('switchConfirm').onclick=()=>confirmSwitch(next);
  $('switchConfirm').textContent=next.navigate?'Отбросить изменения и '+next.action:
-  next.description?'Отбросить описание и переключиться':next.edit!=null?'Отбросить изменения и переключиться':'Переключить и сохранить черновик';
- if(!next.description&&!personalBrowser?.scheduleReview){personalBrowser?.clear();personalRecovery?.clear();}
+  next.checkCard?next.label:next.edit!=null?'Отбросить изменения и переключиться':'Переключить и сохранить черновик';
+ if(!next.checkCard&&!personalBrowser?.scheduleReview){personalBrowser?.clear();personalRecovery?.clear();}
  $('switchStay').setAttribute?.('aria-label',stayLabel);$('switchNotice').hidden=false;
 }
 // Привязка черновиков определяется исходным списком, а не обновляемой картой personalMail.
@@ -2677,9 +3435,9 @@ function matchesSelector(owner,calendars){
  return found;
 }
 async function switchTo(owner,mode,recheckMode=false,confirmed){
- const description=confirmed?.description;
+ const checkCard=confirmed?.checkCard;
  // До успешной проверки нового ящика обзор принадлежит прежней карточке.
- const deferClear=description||personalBrowser?.scheduleReview;
+ const deferClear=checkCard||personalBrowser?.scheduleReview;
  if(!deferClear){personalBrowser?.clear();personalRecovery?.clear();setListFreshness();}
  const previous=bound?.split('|')[0]||'';
  const mark=++switchMark;
@@ -2688,7 +3446,7 @@ async function switchTo(owner,mode,recheckMode=false,confirmed){
   // Поздний ответ прежнего ящика не должен включить действия в уже выбранном новом.
   try{
    const seen=await api.inspect();
-   if(description&&mark===switchMark&&(!description()||ownerKey()!==owner||attachmentSwitchWarning()!==confirmed.loss)){
+   if(checkCard&&mark===switchMark&&(!checkCard()||ownerKey()!==owner||attachmentSwitchWarning()!==confirmed.loss)){
     if(typeof seen?.writeWarning==='string'&&seen.writeWarning)applyWriteMode({writeWarning:seen.writeWarning});
     throw Error('Черновик или ящик изменился. Повторите переключение.');
    }
@@ -2704,7 +3462,7 @@ async function switchTo(owner,mode,recheckMode=false,confirmed){
     applyWriteMode(seen);
    }
   }
-  catch(e){if(mark!==switchMark)return;if(description||$('owner').value===owner)$('owner').value=previous;throw e;}
+  catch(e){if(mark!==switchMark)return;if(checkCard||$('owner').value===owner)$('owner').value=previous;throw e;}
  }
  // Более позднее переключение уже началось: этот вызов не должен трогать bound и формы.
  if(mark!==switchMark)return;
@@ -3107,14 +3865,19 @@ function warnAttachmentSwitch(next,loss){
  const text=next.recheckMode?'В черновике есть неотправленные данные для «'+prev+'». Переключение сохранит черновик только в памяти этой страницы.':'Сменить вкладку? Остальной черновик останется в памяти этой страницы.';
  warnSwitch({...next,loss},text+loss,next.recheckMode?'Остаться в текущем почтовом ящике':'Остаться на текущей вкладке');
 }
-function warnDescriptionSwitch(owner,mode,recheckMode=false){
- const loss=attachmentSwitchWarning(),description=personalBrowser.switchSnapshot();
- const text=`При смене ${recheckMode?'почтового ящика':'вкладки'} несохранённое описание будет потеряно. Черновик создания события сохранится отдельно, только в памяти этой страницы.`;
+function warnCardSwitch(owner,mode,recheckMode=false){
+ const loss=attachmentSwitchWarning(),checkCard=personalBrowser.switchSnapshot();
+ const hasDescription=personalBrowser.descriptionDirty(),edits=personalBrowser.editsDirty();
+ const label=edits?'Отбросить изменения карточки и переключиться':'Отбросить описание и переключиться';
+ const lost=!edits?'несохранённое описание будет потеряно.':hasDescription?
+  'несохранённое описание и остальные изменения карточки будут потеряны.':
+  'несохранённые изменения карточки будут потеряны.';
+ const text=`При смене ${recheckMode?'почтового ящика':'вкладки'} ${lost} Черновик создания события сохранится отдельно, только в памяти этой страницы.`;
  const button=$('switchConfirm'),message=$('switchText'),notice=$('switchNotice');
  const samePrompt=()=>button===$('switchConfirm')&&message===$('switchText')&&notice===$('switchNotice')&&
   !document.hidden&&!notice.hidden&&!button.disabled&&!button.hidden&&!message.hidden&&
-  message.textContent===text+loss&&button.textContent==='Отбросить описание и переключиться';
- warnSwitch({owner,mode,recheckMode,loss,description,origin:bound,samePrompt},text+loss,
+  message.textContent===text+loss&&button.textContent===label;
+ warnSwitch({owner,mode,recheckMode,loss,checkCard,label,origin:bound,samePrompt},text+loss,
   recheckMode?'Остаться в текущем почтовом ящике':'Остаться на текущей вкладке');
  $('switchStay').focus?.();
 }
@@ -3134,10 +3897,10 @@ function guardOrganizerSwitch(owner,mode,recheckMode=false){
  return true;
 }
 $('owner').onchange=()=>{const next=ownerKey(),prev=bound?bound.split('|')[0]:'';
- cancelDescriptionSwitch();
- if(tab()==='personal'&&personalBrowser?.descriptionDirty()){
+ cancelCardSwitch();
+ if(tab()==='personal'&&personalBrowser?.cardDirty()){
   $('owner').value=prev;
-  if(!busy&&next&&next!==prev)warnDescriptionSwitch(next,'personal',true);
+  if(!busy&&next&&next!==prev)warnCardSwitch(next,'personal',true);
   return;
  }
  if(!next){$('owner').value=prev;return;}
@@ -3151,17 +3914,17 @@ $('owner').onchange=()=>{const next=ownerKey(),prev=bound?bound.split('|')[0]:''
  return work(()=>switchTo(next,tab(),true));};
 function confirmSwitch(n){
  if(!n||pendingSwitch!==n||busy)return;
- if(n.description){
+ if(n.checkCard){
   if(!n.samePrompt())return;
-  cancelDescriptionSwitch();
-  if(bound!==n.origin||ownerKey()+'|'+tab()!==bound||!n.description()){
+  cancelCardSwitch();
+  if(bound!==n.origin||ownerKey()+'|'+tab()!==bound||!n.checkCard()){
    if(bound)$('owner').value=bound.split('|')[0];return;
   }
-  if(attachmentSwitchWarning()!==n.loss)return warnDescriptionSwitch(n.owner,n.mode,n.recheckMode);
-  checkingDescriptionSwitch=true;
+  if(attachmentSwitchWarning()!==n.loss)return warnCardSwitch(n.owner,n.mode,n.recheckMode);
+  checkingCardSwitch=true;
   return work(async()=>{
    try{await switchTo(n.owner,n.mode,n.recheckMode,n);}
-   finally{checkingDescriptionSwitch=false;}
+   finally{checkingCardSwitch=false;}
   });
  }
  if(n.navigate){
@@ -3184,9 +3947,9 @@ $('switchStay').onclick=()=>{
 };
 function chooseTab(mode){
  if(busy)return;
- cancelDescriptionSwitch();
- if(tab()==='personal'&&personalBrowser?.descriptionDirty()){
-  if(mode!=='personal')warnDescriptionSwitch(ownerKey(),mode);
+ cancelCardSwitch();
+ if(tab()==='personal'&&personalBrowser?.cardDirty()){
+  if(mode!=='personal')warnCardSwitch(ownerKey(),mode);
   return;
  }
  if(tab()==='manage'&&(mode==='manage'||guardOrganizerSwitch(ownerKey(),mode)))return;

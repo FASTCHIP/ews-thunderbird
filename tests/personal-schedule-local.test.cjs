@@ -21,7 +21,16 @@ async function page(fields={}){
  const ui={bind(){},reset(){},clearResults(){}};
  await vm.runInNewContext(js,{document,location:{hash:''},browser:{ewsReader:reader},PlannerUI:ui,OrganizerUI:ui,RosterUI:ui});
  e.owner.value='a';await e.owner.onchange();await e.tabPersonal.onclick();await e.pList.onclick();
- async function open(id){e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);}
+ async function open(id){
+  e.pCandidate.value=id;e.pCandidate.onchange();
+  if(id==='two'){
+   assert.equal(e.pCandidate.value,'one');assert.deepEqual(calls,[]);
+   const drop=e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id==='pDescriptionDrop');
+   assert.ok(drop&&!drop.disabled);await drop.onclick();assert.equal(e.pDetail.hidden,true);
+  }
+  assert.equal(e.pCandidate.value,id);await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);
+  if(id==='two')assert.deepEqual(calls,['personalInspect']);
+ }
  await open('one');calls.length=0;
  function edit(id,value){const n=e[id];if(id==='pClearLocation'){n.checked=value;n.onchange();}else{n.value=value;n.oninput();}}
  function fill(){edit('pNewSubject','Обед');edit('pNewLocation','очистить');edit('pNewEnd','2030-01-02T14:30');}
@@ -45,9 +54,33 @@ test('Сравнение в зоне карточки, явная очистка
  edit('pClearLocation',true);assert.equal(result.textContent,'');await run();assert.match(result.textContent,/Стало: очистить\./);
  assert.equal(e.pSubject.value,'Черновик');assert.equal(e.pLocation.value,'Дом');assert.equal(e.pStart.value,start);assert.deepEqual(calls,[]);
 });
-test('Строгие значения и три обязательные правки',async()=>{
+test('Перенос и одна правка: только изменённый текст, без сверки и сохранения',async()=>{
  const {edit,fill,controls,calls}=await page(),{run,result}=controls();
- for(const [id,bad] of Object.entries({pNewSubject:['Планы','',' А','А\u202e','😀'.repeat(128)],pNewLocation:['Зал','','Дом ','А\udfff','А\x85'],
+ for(const [id,value,lines] of [
+  ['pNewSubject','Планы','Тема без изменений.\nМесто. Было: «Зал». Стало: «очистить».'],
+  ['pNewLocation','Зал','Тема. Было: «Планы». Стало: «Обед».\nМесто без изменений.']
+ ]){
+  fill();edit(id,value);await run();
+  assert.equal(result.textContent.split('\n').slice(1,3).join('\n'),lines);
+  assert.match(result.textContent,/После: 2030-01-02 13:00 — 2030-01-02 14:30\. Время не сверено с Exchange\. Ничего не сохранено\. Совместное сохранение этих двух изменений пока недоступно\.$/);
+  edit('pNewEnd','2030-01-02T14:00');await run();assert.doesNotMatch(result.textContent,/Ящик:|Было:|После:/);
+ }
+ edit('pNewSubject','Планы');edit('pNewEnd','2030-01-02T14:30');await run();
+ assert.match(result.textContent,/Ничего не сохранено/);assert.doesNotMatch(result.textContent,/Ящик:|Было:|После:/);
+ assert.deepEqual(calls,[]);
+});
+test('Исходно пустое место без правки и явный флаг очистки различаются',async()=>{
+ const {edit,controls,calls}=await page({location:''}),{run,result}=controls();
+ edit('pNewSubject','Обед');edit('pNewStart','2030-01-02T12:15');await run();
+ assert.match(result.textContent,/Тема\. Было: «Планы»\. Стало: «Обед»\.\nМесто без изменений\./);
+ assert.match(result.textContent,/После: 2030-01-02 12:15 — 2030-01-02 14:00\./);
+ edit('pClearLocation',true);assert.equal(result.textContent,'');await run();
+ assert.match(result.textContent,/Ничего не сохранено/);assert.doesNotMatch(result.textContent,/Ящик:|Было:|После:/);
+ assert.deepEqual(calls,[]);
+});
+test('Строгие значения и обязательный перенос для локального сравнения',async()=>{
+ const {edit,fill,controls,calls}=await page(),{run,result}=controls();
+ for(const [id,bad] of Object.entries({pNewSubject:['',' А','А\u202e','😀'.repeat(128)],pNewLocation:['','Дом ','А\udfff','А\x85'],
   pNewEnd:['2030-01-02T14:00','2030-01-02T13:00','2030-01-02T12:59','2030-02-30T14:30','2030-01-02T14:30:00'],pNewStart:['','0000-01-01T00:00']})){
   for(const value of bad){fill();edit('pNewStart','2030-01-02T13:00');edit(id,value);await run();assert.match(result.textContent,/не сохранено/i);assert.doesNotMatch(result.textContent,/Ящик:|Было:|После:/);}
  }

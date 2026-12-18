@@ -9,7 +9,7 @@ const item={owner,revision,subject:'Планы',location:'Зал',busy:'Busy',st
 const before={subject:'Планы',location:'Зал',start:'2030-01-02T23:15:00.000Z',end:'2030-01-04T00:15:00.000Z'};
 const after={subject:'Обед',location:'Дом',start:'2030-07-01T04:00:00.000Z',end:'2030-07-01T05:30:00.000Z'};
 const reply={owner,zoneId:zone.id,before,after};
-async function page({writeWarning='',missing=false}={}){
+async function page({writeWarning='',missing=false,pairCheck,apiPair}={}){
  function element(tag){
   const attrs={};
   return {tag,value:'',checked:false,textContent:'',dataset:{},children:[],append(...nodes){this.children.push(...nodes);},
@@ -23,11 +23,35 @@ async function page({writeWarning='',missing=false}={}){
   personalList:key=>({key,rows:['one','two'].map(id=>({id,...item}))}),personalInspect:()=>item,
   personalLocationPreview(){},personalTimePreview(){},personalBusyCheck(){},personalScheduleStage(){}};
  if(!missing)api.personalScheduleCheck=()=>reply;
- const reader=new Proxy(api,{get(obj,k){if(typeof obj[k]==='function')return (...args)=>{calls.push([k,...args]);return obj[k](...args);};}});
+ if(apiPair){
+  api.personalSchedulePairCheck=function(...args){assert.equal(this,reader);return apiPair(...args);};
+  api.personalScheduleDiscard=()=>{};
+  api.personalScheduleConfirm=()=>{};
+ }
+ const reader=new Proxy(api,{get(obj,k){
+  const method=obj[k];
+  if(typeof method==='function')return function(...args){calls.push([k,...args]);return method.apply(this,args);};
+ }});
  const ui={bind(){},reset(){},clearResults(){}};
- await vm.runInNewContext(js,{document,location:{hash:''},browser:{ewsReader:reader},PlannerUI:ui,OrganizerUI:ui,RosterUI:ui});
+ const context={document,location:{hash:''},browser:{ewsReader:reader},PlannerUI:ui,OrganizerUI:ui,RosterUI:ui};
+ let source=js;
+ if(pairCheck){
+  context.testPair=(...args)=>{calls.push(['пара',...args]);return pairCheck(...args);};
+  api.personalScheduleDiscard=()=>{};
+  source=js.replace('const personalBrowser=bindPersonalBrowser();','const personalBrowser=bindPersonalBrowser(...Array(9),testPair);');
+ }
+ await vm.runInNewContext(source,context);
  e.owner.value='a';await e.owner.onchange();await e.tabPersonal.onclick();await e.pList.onclick();
- async function open(id){e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);}
+ async function open(id){
+  e.pCandidate.value=id;e.pCandidate.onchange();
+  if(id==='two'){
+   assert.equal(e.pCandidate.value,'one');
+   const drop=e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id==='pDescriptionDrop');
+   assert.ok(drop&&!drop.disabled);await drop.onclick();assert.equal(e.pDetail.hidden,true);
+  }
+  assert.equal(e.pCandidate.value,id);await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);
+  assert.deepEqual(calls.at(-1),['personalInspect','a',id]);
+ }
  await open('one');calls.length=0;
  function edit(id,value){e[id].value=value;e[id].oninput();}
  edit('pNewSubject','Обед');edit('pNewLocation','Дом');edit('pNewStart','2030-07-01T00:00');edit('pNewEnd','2030-07-01T01:30');
@@ -40,6 +64,83 @@ async function page({writeWarning='',missing=false}={}){
  }
  return {e,api,calls,control,buttons,edit,open,document};
 }
+test('Штатная Сверить: перенос с темой, местом или очисткой без подготовки и записи',async()=>{
+ for(const [subject,location,note] of [['Обед','Зал','Место без изменений.'],['Планы','Дом','Стало: «Дом».'],['Планы','','Стало: очистить.']]){
+  const {e,api,edit,control,calls}=await page({apiPair:()=>({...reply,after:{...after,subject,location}})});
+  const {run,text,status}=control();
+  edit('pNewSubject',subject);
+  if(location)edit('pNewLocation',location);
+  else{e.pClearLocation.checked=true;e.pClearLocation.onchange();}
+  assert.equal(control().run,run);assert.equal(status.id,'pScheduleCheckDiff');
+  await run();
+  const call=['personalSchedulePairCheck','a','one','Планы','Зал',item.start,item.end,zone.id,subject,location,'2030-07-01T00:00','2030-07-01T01:30',revision];
+  assert.deepEqual(calls,[call]);assert.ok(text().includes(note),text());
+  assert.match(text(),/^Сверено с Exchange\. .*До:.*После:.*Ничего не сохранено\. Совместное сохранение этих двух изменений пока недоступно\.$/s);
+  delete api.personalSchedulePairCheck;await run();
+  assert.doesNotMatch(text(),/Сверено|После:/);assert.match(text(),/Ничего не сохранено/);
+  await control('Подготовить изменения темы, места и времени').run();assert.deepEqual(calls,[call]);
+ }
+});
+test('Ошибка парной сверки убирает результат без повторной отправки на тройку',async()=>{
+ let fail=false;
+ const {control,edit,calls}=await page({apiPair:()=>{
+  if(fail)throw Error('приватное');
+  return {...reply,after:{...after,location:'Зал'}};
+ }});
+ const {run,text}=control();await run();assert.match(text(),/^Сверено/);
+ edit('pNewLocation','Зал');await run();assert.match(text(),/После:/);
+ fail=true;await run();assert.match(text(),/^Не удалось.*Ничего не сохранено/);
+ assert.doesNotMatch(text(),/Сверено|После:|приватное/);
+ assert.deepEqual(calls.map(c=>c[0]),['personalScheduleCheck','personalSchedulePairCheck','personalSchedulePairCheck']);
+});
+test('Штатная пара: блокировка TB163+, правка или исчезновение метода во время сверки',async()=>{
+ const blocked=await page({writeWarning:'TB163+',apiPair:()=>reply});blocked.edit('pNewSubject','Планы');
+ assert.equal(blocked.buttons(label).length,0);assert.deepEqual(blocked.calls,[]);
+ for(const change of [p=>p.edit('pNewSubject','Иное'),p=>{p.e.pNewEnd.value='2030-07-01T02:00';},p=>{delete p.api.personalSchedulePairCheck;}]){
+  let finish;
+  const p=await page({apiPair:()=>new Promise(resolve=>{finish=resolve;})});p.edit('pNewLocation','Зал');
+  const {run,text}=p.control(),pending=run();assert.equal(typeof finish,'function');
+  change(p);finish({...reply,after:{...after,location:'Зал'}});await pending;
+  assert.equal(text(),'');assert.deepEqual(p.calls.map(c=>c[0]),['personalSchedulePairCheck']);
+ }
+});
+test('Обе пары: сверка всех полей без подготовки и подмены неизменённого текста',async()=>{
+ for(const [id,key,note] of [['pNewSubject','subject','Тема без изменений.'],['pNewLocation','location','Место без изменений.']]){
+  const expected={...reply,after:{...after,[key]:before[key]}};
+  let answer=expected;
+  const {edit,control,calls}=await page({pairCheck:()=>answer});edit(id,before[key]);
+  const {run,text}=control();await run();
+  const call=['пара','a','one','Планы','Зал',item.start,item.end,zone.id,expected.after.subject,expected.after.location,'2030-07-01T00:00','2030-07-01T01:30',revision];
+  assert.deepEqual(calls,[call]);assert.match(text(),/^Сверено с Exchange\. .*До:.*После:.*Ничего не сохранено\. Совместное сохранение этих двух изменений пока недоступно\.$/s);
+  assert.ok(text().includes(note));assert.ok(!text().includes(before[key]));
+  assert.ok(text().includes(key==='subject'?'Место. Было: «Зал». Стало: «Дом».':'Тема. Было: «Планы». Стало: «Обед».'));
+  await control('Подготовить изменения темы, места и времени').run();assert.deepEqual(calls,[call]);
+  for(answer of [reply,{...expected,before:{...before,[key]:'Подмена'}},{...expected,token:'x'},null]){
+   await run();assert.match(text(),/^Не удалось/);assert.doesNotMatch(text(),/Сверено|После:/);
+  }
+  assert.deepEqual(calls,Array(5).fill(call));
+ }
+});
+test('Пара: повтор и правка гасят ответ, тройка использует прежнюю сверку',async()=>{
+ let finish;
+ const {control,edit,calls}=await page({pairCheck:()=>new Promise(resolve=>{finish=resolve;})});
+ const {run,text}=control();edit('pNewLocation','Зал');
+ const valid={...reply,after:{...after,location:'Зал'}};
+ const first=run(),older=finish,second=run();
+ assert.equal(typeof older,'function');assert.equal(typeof finish,'function');assert.notEqual(older,finish);
+ finish(valid);await second;assert.match(text(),/^Сверено/);
+ const saved=text();older(reply);await first;assert.equal(text(),saved);
+ const pending=run();edit('pNewLocation','Дом');finish(valid);await pending;assert.equal(text(),'');
+ await run();assert.match(text(),/^Сверено/);assert.doesNotMatch(text(),/Совместное/);
+ assert.deepEqual(calls.map(c=>c[0]),['пара','пара','пара','personalScheduleCheck']);
+});
+test('Без адаптера пара недоступна, адаптер не снимает блокировки',async()=>{
+ const p=await page();p.edit('pNewLocation','Зал');await p.control().run();assert.deepEqual(p.calls,[]);
+ for(const opts of [{writeWarning:'TB163+'},{missing:true}]){
+  const {edit,buttons,calls}=await page({...opts,pairCheck:()=>reply});edit('pNewSubject','Планы');
+  assert.equal(buttons(label).length,0);assert.deepEqual(calls,[]);
+ }
+});
 test('Отдельная сверка: точные аргументы, смена смещения и явная очистка',async()=>{
  const {e,control,api,calls}=await page(),local=control('Сравнить тему, место и время'),{run,text,status}=control();
  assert.notEqual(local.status,status);e.pSubject.value='Черновик';const start=e.pStart.value;

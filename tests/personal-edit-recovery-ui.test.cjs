@@ -109,6 +109,68 @@ test('Отсутствие любой одной сверки не скрыва�
   assert.equal(p.choice.children.length,0);assert.match(p.status.textContent,/Не удалось/);
  }
 });
+test('Тема, место и время: смешанный список, отсутствие метода и одна сверка без повтора',async()=>{
+ const p=await page(),schedule={field:'schedule',id:'private-schedule',at:Date.UTC(2031,4,20)};
+ p.api.personalEditPending=()=>({owner,items:[schedule]});await p.list.onclick();
+ assert.equal(p.status.textContent,'Есть неподтверждённые изменения. Сверка темы, места и времени недоступна. Изменение не подтверждено. Повторной записи не было.');
+ assert.ok(p.choice.disabled&&p.check.disabled);assert.deepEqual(p.calls,[]);
+ p.api.personalEditPending=()=>({owner,items:[schedule,items[0]]});await p.list.onclick();
+ assert.match(p.status.textContent,/Доступно для сверки: 1. Сверка темы, места и времени недоступна/);
+ p.select();await p.check.onclick();assert.deepEqual(p.calls,[['Subject','a','private-subject']]);
+ const gate=Promise.withResolvers();p.api.personalScheduleReconcile=(...args)=>{p.calls.push(args);return gate.promise;};
+ p.api.personalScheduleConfirm=()=>p.calls.push('повтор');await p.list.onclick();assert.equal(p.choice.children.length,3);
+ assert.match(p.choice.children[1].textContent,/^1\. Тема, место и время — /);assert.doesNotMatch(JSON.stringify(p.choice.children),/private/);
+ p.select();const run=p.check.onclick,first=run();await run();gate.resolve({owner,verified:false,state:'target-present'});await first;
+ assert.deepEqual(p.calls,[['Subject','a','private-subject'],['a','private-schedule']]);
+ assert.equal(p.status.textContent,'Тема, место и время совпадают с запрошенными. Изменение не подтверждено. Повторной записи не было.');
+});
+const pair={field:'schedulePair',id:'private-pair',at:Date.UTC(2031,4,21)};
+const triple={field:'schedule',id:'private-triple',at:Date.UTC(2031,4,20)};
+const note=' Изменение не подтверждено. Повторной записи не было.';
+test('Время и тема или место: отдельная сверка пары, с тройкой и без неё',async()=>{
+ const warning=' Сверка времени и темы или места недоступна.';
+ for(const mixed of [false,true])for(const available of [false,true]){
+  const p=await page(),expected=[],result={owner,state:'target-present',verified:false};
+  p.api.personalEditPending=()=>({owner,items:mixed?[pair,triple]:[pair]});
+  p.api.personalScheduleReconcile=(...args)=>{p.calls.push(['schedule',...args]);return result;};
+  if(available)p.api.personalSchedulePairReconcile=(...args)=>{p.calls.push(['schedulePair',...args]);return result;};
+  p.api.personalSchedulePairConfirm=p.api.personalScheduleConfirm=()=>p.calls.push('повтор');
+  await p.list.onclick();
+  const status=available?(mixed?'Неподтверждённых изменений: 2.':'Неподтверждённых изменений: 1.'):
+   (mixed?'Доступно для сверки: 1.':'Есть неподтверждённые изменения.')+warning;
+  assert.equal(p.status.textContent,status+note);
+  const options=[];
+  if(available)options.push(`1. Время и тема или место — ${new Date(pair.at).toLocaleString('ru-RU')}`);
+  if(mixed)options.push(`${available?2:1}. Тема, место и время — ${new Date(triple.at).toLocaleString('ru-RU')}`);
+  if(options.length)options.unshift('Выберите попытку');
+  assert.deepEqual(p.choice.children.map(o=>o.textContent),options);
+  assert.doesNotMatch(JSON.stringify(p.choice.children),/private/);
+  assert.equal(p.choice.disabled,!options.length);assert.equal(p.check.disabled,true);assert.deepEqual(p.calls,[]);
+  if(available){
+   p.select();assert.deepEqual(p.calls,[]);await p.check.onclick();expected.push(['schedulePair','a',pair.id]);
+   assert.equal(p.status.textContent,'Итоговые значения совпадают с запрошенными.'+note);
+  }
+  if(mixed){
+   p.select(available?2:1);await p.check.onclick();expected.push(['schedule','a',triple.id]);
+   assert.equal(p.status.textContent,'Тема, место и время совпадают с запрошенными.'+note);
+  }
+  assert.deepEqual(p.calls,expected);
+ }
+});
+test('Сверка пары: двойной клик, устаревшие действия и поздний ответ после смены ящика',async()=>{
+ const p=await page(),gate=Promise.withResolvers();
+ p.api.personalEditPending=(...args)=>{p.calls.push(args);return {owner,items:[pair]};};
+ p.api.personalSchedulePairReconcile=(...args)=>{p.calls.push(args);return gate.promise;};
+ await p.list.onclick();p.select();
+ const stale=p.check.onclick;await p.list.onclick();p.select();await stale();
+ assert.deepEqual(p.calls,[['a'],['a']]);
+ const run=p.check.onclick,load=p.list.onclick,first=run();await p.check.onclick();await run();
+ assert.equal(p.status.textContent,'Сверяем исходное событие…');
+ await p.change('b');await run();await load();
+ gate.resolve({owner,verified:false,state:'target-present'});await first;await run();
+ assert.deepEqual(p.calls,[['a'],['a'],['a',pair.id]]);
+ assert.equal(p.status.textContent,'');assert.equal(p.choice.children.length,0);assert.ok(p.check.disabled);
+});
 test('Смена ящика отменяет выбор темы и места и отсекает позднюю сверку',async()=>{
  const p=await page(false,false,false,'Subject'),gate=Promise.withResolvers();
  p.api.personalEditPending=()=>({owner,items:[items[0],detailsItem]});await p.list.onclick();

@@ -17,7 +17,11 @@ function createRequestSnapshotComparison(entry){
  return comparison(buildMailboxes([entry],true)[0],createRequestSnapshotWorkspace);
 }
 function requestComparisonChoices(entries){
- return buildMailboxes(entries,true).map(box=>({label:box.label,create:()=>comparison(box,createRequestSnapshotWorkspace)}));
+ return requestSharedChoices(entries).map(({box,create})=>({label:box.label,create}));
+}
+function requestSharedChoices(entries){
+ return buildMailboxes(entries,true).map(box=>({box,createWorkspace:createRequestSnapshotWorkspace,
+  create:()=>comparison(box,createRequestSnapshotWorkspace)}));
 }
 // Фабрики замыкают проверенные ящики вместе с привязкой к исходному массиву.
 function comparisonChoices(entries){
@@ -127,4 +131,4 @@ function comparison(box,workspace=createSharedWorkspace){
  }
  return {open,snapshot,compare,cancel,revoke};
 }
-module.exports={createSharedComparison,comparisonChoices,sharedChoices,createRequestSnapshotComparison,requestComparisonChoices};
+module.exports={createSharedComparison,comparisonChoices,sharedChoices,createRequestSnapshotComparison,requestComparisonChoices,requestSharedChoices};

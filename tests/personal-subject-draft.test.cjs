@@ -55,29 +55,40 @@ test('Только проверенная тема: сравнение и отм
  assert.equal(e.pSubject.value,'Черновик');assert.equal(e.pBody.value,'Описание');assert.equal(e.pStart.value,start);
  assert.equal(e.pAttachList.children[0],file);assert.ok(e.pPreview.disabled&&e.review.hidden);
 });
-test('Смена выбора, ошибка, поиск и повторный запрос стирают локальные данные',async t=>{
- const {e,api,select,open}=await page(t);cleared(e);await open();compare(e,'Новое');select('two');cleared(e);
+function discardDraft(e,expected,external=false){
+ assert.equal(e.pNewSubject.value,expected);assert.equal(e.pDetail.hidden,false);
+ const button=external?e.switchConfirm:e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id==='pDescriptionDrop');
+ if(external)assert.equal(e.switchNotice.hidden,false);
+ assert.ok(button&&!button.hidden&&!button.disabled);return button.onclick();
+}
+test('После согласия смена выбора, ошибка, поиск и повторный запрос стирают локальные данные',async t=>{
+ const {e,api,select,open}=await page(t);cleared(e);await open();compare(e,'Новое');select('two');
+ await discardDraft(e,'Новое');assert.equal(e.pCandidate.value,'two');cleared(e);
  let resolve;api.personalInspect=()=>new Promise(r=>{resolve=r;});const late=open();select('one');select('two');
  resolve(card);await late;cleared(e);
  api.personalInspect=async()=>card;await open();compare(e,'Новое');api.personalInspect=async()=>{throw Error();};
- const failed=open();cleared(e);await failed;cleared(e);
+ await open();const failed=discardDraft(e,'Новое');cleared(e);await failed;cleared(e);
  api.personalInspect=async()=>({...card,owner:'b@example.invalid'});await open();cleared(e);
- api.personalInspect=async()=>card;await open();compare(e,'Новое');e.pSearch.oninput();cleared(e);
- select('one');await open();compare(e,'Новое');await e.pList.onclick();cleared(e);
+ api.personalInspect=async()=>card;await open();compare(e,'Новое');e.pSearch.oninput();await discardDraft(e,'Новое');cleared(e);
+ select('one');await open();compare(e,'Новое');await e.pList.onclick();await discardDraft(e,'Новое');cleared(e);
 });
 test('Ящики A→B→A: локальная тема не становится черновиком, поздняя карточка игнорируется',async t=>{
- const {e,api,owner,select,open}=await page(t);await open();compare(e,'Только A');await owner('b');cleared(e);
+ const {e,api,owner,select,open}=await page(t);await open();compare(e,'Только A');await owner('b');await discardDraft(e,'Только A',true);cleared(e);
  assert.equal(e.owner.value,'b');assert.equal(e.switchNotice.hidden,true);await e.pList.onclick();select('one');
  api.personalInspect=async()=>({...card,owner:'b@example.invalid',subject:'Б'});await open();assert.equal(e.pNewSubject.value,'Б');
  let resolve;api.personalInspect=()=>new Promise(r=>{resolve=r;});const late=open();cleared(e);await owner('a');cleared(e);
  await e.pList.onclick();select('one');api.personalInspect=async()=>card;await open();const diff=compare(e,'Снова A');
  resolve({...card,owner:'b@example.invalid',subject:'Б'});await late;assert.equal(e.pSubjectDiff.textContent,diff);assert.equal(e.pNewSubject.value,'Снова A');
- await e.tabNew.onclick();cleared(e);
+ await e.tabNew.onclick();await discardDraft(e,'Снова A',true);assert.equal(e.personalForm.hidden,true);cleared(e);
 });
 const revision='0123456789abcdef'.repeat(4),answer={owner:card.owner,before:card.subject,after:'<b>После</b>'};
 function input(e,value){e.pNewSubject.value=value;e.pNewSubject.oninput();}
 async function ready(p){
- p.api.personalInspect=async()=>({...card,revision});await p.open();
+ p.api.personalInspect=async()=>({...card,revision});
+ const prior=p.e.pNewSubject.value;
+ await p.open();
+ if(prior&&prior!==card.subject)await discardDraft(p.e,prior);
+ assert.equal(p.e.pNewSubject.value,card.subject);assert.equal(p.e.pCandidate.value,'one');
  const buttons=p.e.pSubjectActions.children;
  assert.deepEqual(buttons.map(b=>b.textContent),['Сравнить','Отмена','Сверить с Exchange']);
  const check=buttons[2];assert.equal(check.tag,'button');assert.equal(check.type,'button');
@@ -123,8 +134,8 @@ test('Одна сверка в полёте: поздний ответ не во
   if(change==='отмена')e.pSubjectActions.children[1].onclick();
   else if(change==='ввод'||change==='отказ'){input(e,'Другая');input(e,'  '+answer.after+'  ');}
   else{
-   if(change==='выбор'){select('two');select('one');}
-   if(change==='ящик'){await owner('b');await owner('a');await e.pList.onclick();select('one');}
+   if(change==='выбор'){select('two');await discardDraft(e,'  '+answer.after+'  ');assert.equal(e.pCandidate.value,'two');select('one');}
+   if(change==='ящик'){await owner('b');await discardDraft(e,'  '+answer.after+'  ',true);assert.equal(e.owner.value,'b');await owner('a');await e.pList.onclick();select('one');}
    await ready(p);
   }
   e.pSubjectActions.children[2]?.onclick();assert.equal(calls.filter(c=>c[0]==='personalSubjectPreview').length,1);

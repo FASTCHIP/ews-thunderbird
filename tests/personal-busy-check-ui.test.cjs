@@ -9,7 +9,7 @@ async function page(check=()=>ok,fields={}){
  const e={},calls=[],writes=[],zone={id:'UTC',timeZone:'UTC'};
  const item={owner,revision,busy:'Busy',subject:'Планы',location:'Зал',startZone:zone,endZone:zone,
   start:'2030-01-02T10:00:00Z',end:'2030-01-02T11:00:00Z',...fields};
- for(const [tag,id] of html.matchAll(/<\w+\b[^>]*\bid="([^"]+)"[^>]*>/g))e[id]={...element(),hidden:/\bhidden\b/.test(tag)};
+ for(const [tag,id] of html.matchAll(/<\w+\b[^>]*\bid="([^"]+)"[^>]*>/g))e[id]={...element(),id,hidden:/\bhidden\b/.test(tag)};
  const document={getElementById:id=>e[id],createElement:element,querySelectorAll:()=>[]};
  const api={inspect:()=>({calendars:[{key:'a',mail:owner},{key:'b',mail:'b@example.invalid'}]}),
   personalList:key=>({key,rows:['one','two'].map(id=>({id,...item}))}),personalInspect:()=>item,
@@ -59,10 +59,22 @@ test('Поздний ответ после правки, выбора, поис�
   let resolve;const pending=new Promise(r=>{resolve=r;});const {e,button,calls,change,select,text,warning}=await page(()=>pending);
   change('Free');const run=button.onclick,first=run();assert.ok(button.disabled);
   if(action==='edit'){change('OOF');change('Free');}
-  if(action==='select'){select('two');await e.pOpen.onclick();assert.equal(e.pNewBusy.value,'Busy');await run();}
-  if(action==='search')e.pSearch.oninput();
+  if(action==='select'||action==='search'){
+   if(action==='select')select('two');else{e.pSearch.value='Планы';e.pSearch.oninput();}
+   assert.equal(e.pCandidate.value,'one');assert.equal(e.pSearch.value,'');assert.equal(e.pNewBusy.value,'Free');
+   const prompt=e.pBrowse.children.flatMap(n=>n.children);
+   const verb=action==='select'?'Изменить выбор записи':'Применить поиск';
+   assert.equal(prompt.find(n=>n.id==='pDescriptionWarning')?.textContent,`Несохранённые изменения занятости будут потеряны. ${verb}?`);
+   await prompt.find(n=>n.id==='pDescriptionDrop').onclick();assert.ok(e.pDetail.hidden);
+   if(action==='select'){
+    assert.equal(e.pCandidate.value,'two');await e.pOpen.onclick();assert.equal(e.pNewBusy.value,'Busy');await run();
+   }else assert.equal(e.pSearch.value,'Планы');
+  }
   if(action==='block'){warning('Запрет');assert.ok(e.pBusyDraft.hidden||e.pBusyDraft.disabled);warning('');}
-  if(action==='owner'){e.owner.value='b';await e.owner.onchange();}
+  if(action==='owner'){
+   e.owner.value='b';await e.owner.onchange();assert.equal(e.owner.value,'a');assert.equal(e.switchNotice.hidden,false);
+   await e.switchConfirm.onclick();assert.equal(e.owner.value,'b');assert.ok(e.pDetail.hidden);
+  }
   resolve(ok);await first;assert.equal(text(),'');assert.equal(calls.length,1);
  }
 });

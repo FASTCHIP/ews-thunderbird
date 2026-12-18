@@ -4,7 +4,7 @@ const fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync('xpi/meetings.html','utf8'),js=fs.readFileSync('xpi/meetings.js','utf8');
 const owner='a@example.invalid',revision='a'.repeat(64),change={owner,before:'Private',after:'Personal'};
 const reply={...change,token:'Exact-T'},args=['a','one','Private','Personal',revision];
-async function page(adapter='full',fields={},configure){
+async function page(adapter='full',fields={},configure,edited=true){
  const e={},calls=[],close=[],p={e,calls,result:reply};
  function element(){return {value:'',textContent:'',dataset:{},children:[],append(...nodes){this.children.push(...nodes);},
   replaceChildren(...nodes){this.children=nodes;},focus(){p.focus=this;},addEventListener(){},setAttribute(k,v){this[k]=v;},
@@ -29,12 +29,13 @@ async function page(adapter='full',fields={},configure){
  await vm.runInNewContext(adapter==='default'?js:js.replace('const personalBrowser=bindPersonalBrowser();',
   'const personalBrowser=bindPersonalBrowser(undefined,undefined,undefined,undefined,undefined,editor);'),context);
  e.owner.value='a';await e.owner.onchange();await e.tabPersonal.onclick();await e.pList.onclick();
- const open=async id=>{e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();};await open('one');
+ const select=id=>{e.pCandidate.value=id;return e.pCandidate.onchange();};
+ const open=async id=>{await select(id);await e.pOpen.onclick();};await open('one');
  const choose=value=>{edit.value=value;edit.onchange();};
- if(api.personalSensitivityCheck)choose('Personal');
+ if(api.personalSensitivityCheck){if(edited)choose('Personal');}
  else{assert.ok(box.hidden);assert.equal(e.pCheckSensitivity.onclick,null);}
  const buttons=()=>box.children.filter(n=>!n.hidden&&n.type==='button'&&n!==e.pCheckSensitivity);
- return Object.assign(p,{open,choose,buttons,close:()=>close.forEach(fn=>fn()),text:()=>e.pSensitivityDiff.textContent,
+ return Object.assign(p,{api,hasDraft:context.hasDraft,select,open,choose,buttons,close:()=>close.forEach(fn=>fn()),text:()=>e.pSensitivityDiff.textContent,
   warning:writeWarning=>context.applyWriteMode({writeWarning}),save:()=>buttons().find(n=>n.textContent==='Сохранить конфиденциальность'),
   stage:()=>buttons().find(n=>/^Подготовить/.test(n.textContent)),back:()=>buttons().find(n=>n.textContent==='Назад')});
 }
@@ -56,13 +57,74 @@ test('Обзор без записи, двойное нажатие, возвр�
  p.choose('Normal');assert.deepEqual(p.calls,[args,['discard','Exact-T'],args,['discard','new']]);assert.equal(e.pSensitivity.value,'Confidential');
 });
 test('Закрытие, смена карточки, ящика или уровня отзывают и поздний токен',async()=>{
- for(const action of [p=>p.close(),p=>p.open('two'),p=>{p.e.owner.value='b';return p.e.owner.onchange();},p=>{p.choose('Normal');p.choose('Personal');}]){
+ for(const action of [p=>p.close(),async p=>{await (await ask(p,'Изменить выбор записи')).drop();assert.equal(p.e.pCandidate.value,'two');await p.e.pOpen.onclick();},async p=>(await ask(p)).drop(),p=>{p.choose('Normal');p.choose('Personal');}]){
   for(const late of [false,true]){
    const p=await page();let finish;if(late)p.result=new Promise(r=>{finish=r;});
    const run=p.stage().onclick,first=run();if(!late)await first;await action(p);finish?.(reply);await first;await run();
    assert.deepEqual(p.calls,[args,['discard','Exact-T']]);assert.equal(p.back(),undefined);assert.equal(p.text(),'');
   }
  }
+});
+function retained(e,value='Personal'){
+ assert.equal(e.owner.value,'a');assert.equal(e.pCandidate.value,'one');assert.equal(e.pDetail.hidden,false);
+ assert.equal(e.pEditSensitivity.value,value);
+}
+async function ask(p,action){
+ const {e}=p;assert.ok(!p.hasDraft());
+ let stay,drop;
+ if(action){
+  if(action==='Обновить список')await e.pList.onclick();else await p.select('two');
+  const find=id=>e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id===id);
+  stay=find('pDescriptionStay');drop=find('pDescriptionDrop');
+  assert.equal(find('pDescriptionWarning')?.textContent,`Несохранённые изменения конфиденциальности будут потеряны. ${action}?`);
+  assert.equal(drop.textContent,'Отбросить изменения и продолжить');
+ }else{
+  e.owner.value='b';await e.owner.onchange();assert.equal(e.switchNotice.hidden,false);
+  assert.equal(e.switchText.textContent,'При смене почтового ящика несохранённые изменения карточки будут потеряны. Черновик создания события сохранится отдельно, только в памяти этой страницы.');
+  stay=e.switchStay;drop=e.switchConfirm;assert.equal(drop.textContent,'Отбросить изменения карточки и переключиться');
+ }
+ retained(e);assert.ok(!stay.hidden&&!drop.hidden&&!stay.disabled&&!drop.disabled);
+ assert.equal(p.focus,stay);return {stay:stay.onclick,drop:drop.onclick};
+}
+for(const staged of [false,true]){
+ test(`Только конфиденциальность: Остаться, ошибка inspect и успешная смена ящика ${staged?'после':'до'} Stage`,async()=>{
+  const p=await page('confirm'),{e,api}=p,inspect=api.inspect;let attempts=0;
+  api.inspect=()=>{attempts++;if(attempts===1)throw Error('Нет ответа');return inspect();};
+  if(staged)await p.stage().onclick();
+  const summary=p.text(),save=p.save()?.onclick;
+  if(staged){assert.ok(save);assert.match(summary,/Стало: Личный/);}
+  for(const choice of ['stay','drop']){
+   const q=await ask(p);assert.equal(attempts,0);await q[choice]();
+   assert.equal(attempts,choice==='stay'?0:1);assert.ok(e.switchNotice.hidden);retained(e);
+   assert.equal(p.text(),summary);assert.equal(p.save()?.onclick,save);
+   if(staged)assert.ok(!e.pSensitivityDiff.hidden&&!p.save().disabled);
+   assert.deepEqual(p.calls,staged?[args]:[]);
+  }
+  const q=await ask(p);assert.equal(attempts,1);await q.drop();assert.equal(attempts,2);
+  assert.equal(e.owner.value,'b');assert.ok(e.pDetail.hidden&&e.switchNotice.hidden);assert.equal(p.save(),undefined);
+  const expected=staged?[args,['discard','Exact-T']]:[];assert.deepEqual(p.calls,expected);
+  await save?.();p.close();assert.deepEqual(p.calls,expected);
+ });
+ test(`Подмена конфиденциальности во время inspect отменяет согласие ${staged?'после':'до'} Stage`,async()=>{
+  const p=await page('confirm'),{e,api}=p,seen=api.inspect();let finish;
+  if(staged)await p.stage().onclick();
+  const q=await ask(p);api.inspect=()=>new Promise(r=>{finish=r;});const pending=q.drop();
+  assert.equal(typeof finish,'function');assert.deepEqual(p.calls,staged?[args]:[]);
+  e.pEditSensitivity.value='Normal';finish(seen);await pending;retained(e,'Normal');assert.ok(e.switchNotice.hidden);
+  p.close();assert.deepEqual(p.calls,staged?[args,['discard','Exact-T']]:[]);
+ });
+}
+test('Обновление списка: поздний Stage конфиденциальности после Остаться отзывается, возможен новый обзор',async()=>{
+ const p=await page('confirm'),{e}=p;let finish;p.result=new Promise(r=>{finish=r;});
+ const first=p.stage().onclick();await (await ask(p,'Обновить список')).stay();retained(e);
+ finish(reply);await first;assert.deepEqual(p.calls,[args,['discard','Exact-T']]);assert.equal(p.save(),undefined);
+ retained(e);assert.ok(!p.stage().disabled);p.result={...reply,token:'new'};await p.stage().onclick();
+ assert.match(p.text(),/Стало: Личный/);assert.ok(p.save());p.back().onclick();
+ assert.deepEqual(p.calls,[args,['discard','Exact-T'],args,['discard','new']]);
+});
+test('Без изменения конфиденциальности ящик меняется без вопроса',async()=>{
+ const p=await page('confirm',{},undefined,false),{e}=p;retained(e,'Private');assert.ok(!p.hasDraft());
+ e.owner.value='b';await e.owner.onchange();assert.equal(e.owner.value,'b');assert.ok(e.switchNotice.hidden&&e.pDetail.hidden);assert.deepEqual(p.calls,[]);
 });
 test('Поздний ответ не заменяет новый обзор и не отзывает его токен',async()=>{
  const p=await page();let finish;p.result=new Promise(r=>{finish=r;});const first=p.stage().onclick();

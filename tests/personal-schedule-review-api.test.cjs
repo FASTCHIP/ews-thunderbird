@@ -7,6 +7,8 @@ const check='personalScheduleCheck',stage='personalScheduleStage',discard='perso
 const args=['box','item+/=','Планы','Зал','2025-01-15T14:00:00Z','2025-01-15T15:00:00Z',
   'Eastern Standard Time','Итоги','','2025-07-15T09:15','2025-07-15T10:30','ab01'.repeat(16)];
 const token='personal-edit:12345678-1234-4234-8123-123456789abc:1';
+const pairStage='personalSchedulePairStage',pairDiscard='personalSchedulePairDiscard';
+const pairConfirm='personalSchedulePairConfirm',pairReconcile='personalSchedulePairReconcile';
 class ExtensionError extends Error{}
 function setup(entry){
   const trace=[],appinfo={version:'162.0'},ctx={Services:{appinfo,vc:{compare:(v,b)=>parseInt(v)-parseInt(b)},console:{logStringMessage:s=>trace.push(s)}},
@@ -18,20 +20,22 @@ function setup(entry){
   reader.meet={
     [stage]:(...v)=>{trace.push([stage,...v]);return view;},
     [discard]:(...v)=>{trace.push([discard,...v]);return true;},
+    [pairDiscard]:(...v)=>{trace.push([pairDiscard,...v]);return true;},
     personalScheduleTake:()=>trace.push('Take'),personalScheduleConfirm:()=>trace.push('Confirm')
   };
   const invoke=(name,...v)=>entry==='getAPI'?api[name](...v):reader.meetCall(name,...v);
   return {reader,api,trace,appinfo,box,view,invoke};
 }
-test('Расписание: сразу после Check только Stage и Discard с обязательными строками',()=>{
+test('Расписание: точный порядок методов и обязательные строки',()=>{
   const {api}=setup();
-  for(const name of ['personalScheduleTake','personalScheduleConfirm'])a.equal(name in api,false);
+  const confirm='personalScheduleConfirm',reconcile='personalScheduleReconcile',order=[check,'personalSchedulePairCheck',pairStage,pairConfirm,pairDiscard,pairReconcile,stage,confirm,discard,reconcile];
+  a.equal('personalScheduleTake' in api,false);
   for(const keys of [Object.keys(api),functions.map(f=>f.name)]){
-    a.deepEqual(keys.filter(k=>k.startsWith('personalSchedule')),[check,stage,discard]);
-    a.deepEqual(keys.slice(keys.indexOf(check),keys.indexOf(check)+3),[check,stage,discard]);
+    a.deepEqual(keys.filter(k=>k.startsWith('personalSchedule')),order);
+    a.deepEqual(keys.slice(keys.indexOf(check),keys.indexOf(check)+order.length),order);
   }
   const fields='key id expectedSubject expectedLocation expectedStart expectedEnd zoneId newSubject newLocation newStart newEnd revision'.split(' ');
-  for(const [name,names] of [[check,fields],[stage,fields],[discard,['token']]]){
+  for(const [name,names] of [[check,fields],['personalSchedulePairCheck',fields],[pairStage,fields],[pairConfirm,['token']],[pairDiscard,['token']],[pairReconcile,['key','id']],[stage,fields],[confirm,['token']],[discard,['token']],[reconcile,['key','id']]]){
     a.equal(api[name].length,names.length);
     a.deepEqual(functions.find(f=>f.name===name),{name,type:'function',async:true,parameters:names.map(name=>({name,type:'string'}))});
   }
@@ -67,20 +71,21 @@ for(const entry of ['getAPI','meetCall']){
     }
     a.deepEqual(trace,[]);
   });
-  test(`${entry}: Discard локален даже при запрете редактирования и возвращает строго boolean`,async()=>{
+  for(const method of [discard,pairDiscard])test(`${entry}: ${method} локален даже при запрете редактирования и возвращает строго boolean`,async()=>{
     const {reader,invoke,trace,appinfo,box}=setup(entry);
+    reader.ensure=async()=>{trace.push('ensure');throw Error('offline');};
     if(entry==='getAPI')reader.meetCall=async()=>{trace.push('обход');};
     for(const version of ['162.0','163.0']){
       appinfo.version=version;
       for(const v of [[],[null],[new String(token)],['personal-edit:x:1'],[token.slice(0,-1)+'0'],[token+'\n'],[token,undefined]])
-        a.equal(await invoke(discard,...v),false);
+        a.equal(await invoke(method,...v),false);
       a.deepEqual(trace,[]);
-      a.equal(await invoke(discard,token),true);a.deepEqual(trace.splice(0),[[discard,token]]);
+      a.equal(await invoke(method,token),true);a.deepEqual(trace.splice(0),[[method,token]]);
     }
     for(const result of [false,1,'true',{},null,undefined]){
-      reader.meet[discard]=async()=>result;a.equal(await invoke(discard,token),false);
+      reader.meet[method]=async()=>result;a.equal(await invoke(method,token),false);
     }
-    reader.meet[discard]=async()=>{throw Error(token);};a.equal(await invoke(discard,token),false);
-    reader.meet=null;a.equal(await invoke(discard,token),false);a.deepEqual(trace,[]);a.deepEqual(box,{});
+    reader.meet[method]=async()=>{throw Error(token);};a.equal(await invoke(method,token),false);
+    reader.meet=null;a.equal(await invoke(method,token),false);a.deepEqual(trace,[]);a.deepEqual(box,{});
   });
 }

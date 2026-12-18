@@ -32,7 +32,7 @@ test('В схеме и API нет других новых методов',()=>{
     meetAttachment meetAttachmentMail meetMail meetProposalMail meetCreate personalList personalInspect personalSubjectPreview
     personalCreate meetReply meetConfirm meetContext directorySearch nativeDirectorySearch roomLists roomSearch availability
     plannedCreate orgList orgInspect orgMasterPreview orgMasterConfirm orgProposalPreview orgRecover orgPreview occPreview
-    occCancelPreview occRecover occPending orgMasterRosterPreview ${stage} ${confirm} ${discard} ${reconcile} personalLocationPreview personalLocationStage personalLocationConfirm personalLocationDiscard personalLocationReconcile personalTimePreview personalTimeStage personalTimeConfirm personalTimeDiscard personalTimeReconcile personalDeleteCheck personalDeleteStage personalDeleteConfirm personalDeleteDiscard personalDeletePending personalDeleteReconcile personalDaysCheck personalDaysStage personalDaysConfirm personalDaysDiscard personalDaysReconcile personalEditPending personalBusyCheck personalBusyStage personalBusyConfirm personalBusyDiscard personalBusyReconcile personalReminderCheck personalReminderStage personalReminderConfirm personalReminderDiscard personalReminderReconcile personalSensitivityCheck personalSensitivityStage personalSensitivityConfirm personalSensitivityDiscard personalSensitivityReconcile personalCategoriesCheck personalCategoriesStage personalCategoriesConfirm personalCategoriesDiscard personalCategoriesReconcile personalDetailsCheck personalDetailsStage personalDetailsConfirm personalDetailsDiscard personalDetailsReconcile personalDescriptionCheck personalDescriptionStage personalDescriptionDiscard personalScheduleCheck personalScheduleStage personalScheduleDiscard`.split(/\s+/).sort();
+    occCancelPreview occRecover occPending orgMasterRosterPreview ${stage} ${confirm} ${discard} ${reconcile} personalLocationPreview personalLocationStage personalLocationConfirm personalLocationDiscard personalLocationReconcile personalTimePreview personalTimeStage personalTimeConfirm personalTimeDiscard personalTimeReconcile personalDeleteCheck personalDeleteStage personalDeleteConfirm personalDeleteDiscard personalDeletePending personalDeleteReconcile personalDaysCheck personalDaysStage personalDaysConfirm personalDaysDiscard personalDaysReconcile personalEditPending personalItemPending personalBusyCheck personalBusyStage personalBusyConfirm personalBusyDiscard personalBusyReconcile personalReminderCheck personalReminderStage personalReminderConfirm personalReminderDiscard personalReminderReconcile personalSensitivityCheck personalSensitivityStage personalSensitivityConfirm personalSensitivityDiscard personalSensitivityReconcile personalCategoriesCheck personalCategoriesStage personalCategoriesConfirm personalCategoriesDiscard personalCategoriesReconcile personalDetailsCheck personalDetailsStage personalDetailsConfirm personalDetailsDiscard personalDetailsReconcile personalDescriptionCheck personalDescriptionStage personalDescriptionDiscard personalScheduleCheck personalSchedulePairCheck personalSchedulePairStage personalSchedulePairConfirm personalSchedulePairDiscard personalSchedulePairReconcile personalScheduleStage personalScheduleConfirm personalScheduleDiscard personalScheduleReconcile`.split(/\s+/).sort();
   assert.deepEqual(schema.functions.map(f=>f.name).sort(),names);
   assert.deepEqual(Object.keys(reader).sort(),[...names,'onBindingsChanged'].sort());
   for(const name of [stage,confirm,discard,reconcile]){
@@ -73,6 +73,28 @@ for(const [name,values] of [[stage,args],[confirm,[token]],[reconcile,args.slice
     }
   });
 }
+test('Только отмеченный отказ Confirm публикует PersonalEditOccupied',async()=>{
+  const {reader,api,logs}=setup();
+  const message='Другая операция с этим событием уже выполняется или ждёт сверки. Новая операция не отправлена. Обновите список и проверьте журнал.';
+  const fault=code=>Object.assign(new Error(token),{code});
+  const marked=fault('Uncertain'),checked=[];
+  api.meet.isPersonalEditOccupied=e=>{checked.push(e);return e===marked;};
+  const forged=fault('PersonalEditOccupied'),uncertain=fault('Uncertain');
+  for(const [name,values,cause,code] of [[confirm,[token],marked,'PersonalEditOccupied'],
+    [confirm,[token],forged,undefined],[confirm,[token],uncertain,'Uncertain'],[stage,args,marked,'Uncertain']]){
+    api.meet[name]=()=>{throw cause;};
+    await assert.rejects(reader[name](...values),e=>{
+      assert.ok(e instanceof ExtensionError);
+      assert.equal(e.code,code);
+      if(code==='PersonalEditOccupied')assert.equal(e.message,message);
+      else assert.notEqual(e.message,message);
+      assert.ok(!e.message.includes(token));
+      return true;
+    });
+  }
+  assert.deepEqual(checked,[marked,forged,uncertain]);
+  assert.deepEqual(logs,[]);
+});
 test('Stage: неверные строки и число аргументов отклоняются до ensure',async()=>{
   const {reader,trace,logs}=setup();
   const bad=[args.slice(0,4),[...args,undefined]];

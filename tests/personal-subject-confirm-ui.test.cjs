@@ -8,12 +8,14 @@ const staged={...view,token:'personal-edit:секрет'},verified={...view,veri
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
 async function page(overrides={},inject=true,discard=()=>{}){
  function element(tag){return {tag,value:'',hidden:false,disabled:false,dataset:{},textContent:'',children:[],
-  append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
-  setAttribute(){},removeAttribute(){},addEventListener(){},querySelectorAll(){return [];},querySelector(){return null;}};}
+  append(...nodes){this.children.push(...nodes);for(const n of nodes)n.remove=()=>{this.children=this.children.filter(x=>x!==n);};},
+  replaceChildren(...nodes){this.children=[];this.append(...nodes);},
+  attrs:{},setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k]??null;},removeAttribute(k){delete this.attrs[k];},
+  addEventListener(){},querySelectorAll(){return [];},querySelector(){return null;}};}
  const e={};
  for(const [markup,tag,id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g))e[id]={...element(tag),hidden:/\bhidden\b/.test(markup)};
  e.pAttachments.querySelector=()=>element('button');
- const document={getElementById:id=>e[id],createElement:element,querySelectorAll:q=>Object.values(e).filter(x=>q==='button'?x.tag==='button':/^(select|textarea|input)$/.test(x.tag)&&x!==e.owner)};
+ const document={getElementById:id=>e[id]??descendants(e.pBrowse).find(n=>n.id===id),createElement:element,querySelectorAll:q=>Object.values(e).filter(x=>q==='button'?x.tag==='button':/^(select|textarea|input)$/.test(x.tag)&&x!==e.owner)};
  const calls=[],api={inspect:async()=>({calendars:['a','b'].map(key=>({key,mail:key+'@example.invalid'}))}),
   personalList:async key=>({key,rows:['one','two'].map(id=>({...times,id,title:'Кэш'}))}),
   personalInspect:async()=>({...times,owner:view.owner,subject:view.before,revision}),
@@ -39,6 +41,130 @@ async function page(overrides={},inject=true,discard=()=>{}){
  await owner('a');await e.tabPersonal.onclick();await e.pList.onclick();select('one');await open();
  return {e,api,calls,discarded,confirmed,owner,select,input,open,buttons,click,warning,stage:()=>click('Подготовить сохранение')()};
 }
+function descendants(root,live=false){
+ if(live&&(root.hidden||root.inert||root.getAttribute('aria-hidden')==='true'))return [];
+ return [root,...root.children.flatMap(n=>descendants(n,live))];
+}
+function partial(e,expected=true){
+ const nodes=descendants(e.pBrowse,true).filter(n=>/^pPartial(Warning|Stay|Save)$/.test(n.id));
+ assert.equal(nodes.length,expected?3:0,'Вопрос о потере места внутри pBrowse');
+ if(!expected)return;
+ const warning=nodes.find(n=>n.id==='pPartialWarning');
+ assert.equal(warning.getAttribute('role'),'alert');
+ assert.equal(warning.textContent,'Несохранённые изменения места будут потеряны. Сохранить только тему?');
+ function action(id,label){
+  const b=nodes.find(n=>n.id===id);assert.ok(b&&!b.disabled,id);
+  assert.equal(b.tag,'button');assert.equal(b.type,'button');assert.equal(b.textContent,label);
+  assert.equal(b.getAttribute('aria-describedby'),warning.id);assert.equal(typeof b.onclick,'function');return b.onclick;
+ }
+ return {stay:action('pPartialStay','Остаться'),accept:action('pPartialSave','Сохранить только тему')};
+}
+function question(e,external=false){
+ const nodes=e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children);
+ const find=id=>nodes.find(n=>n.id===id);
+ const stay=external?e.switchStay:find('pDescriptionStay'),drop=external?e.switchConfirm:find('pDescriptionDrop');
+ if(external)assert.equal(e.switchNotice.hidden,false);
+ assert.ok(stay&&drop&&!stay.hidden&&!drop.hidden&&!stay.disabled&&!drop.disabled,'Нет выбора при уходе из карточки');
+ assert.match((external?e.switchText:find('pDescriptionWarning')).textContent,/\S/);
+ assert.equal(e.owner.value,'a');assert.equal(e.personalForm.hidden,false);assert.equal(e.pDetail.hidden,false);
+ return {stay,drop};
+}
+async function changeOwner(p){
+ await p.owner('b');await question(p.e,true).drop.onclick();
+ assert.equal(p.e.owner.value,'b');assert.ok(p.e.pDetail.hidden);
+}
+async function changeSelection(p){
+ p.select('two');const {drop}=question(p.e);assert.equal(p.e.pCandidate.value,'one');await drop.onclick();
+ assert.equal(p.e.pCandidate.value,'two');assert.ok(p.e.pDetail.hidden);
+}
+async function reopen(p){
+ await p.e.pOpen.onclick();await question(p.e).drop.onclick();
+ assert.equal(p.e.pNewSubject.value,view.before);assert.equal(p.e.pDetail.hidden,false);p.input();
+}
+async function subjectOnly(){
+ const zone={id:'UTC',timeZone:'UTC'};
+ const p=await page({personalTimePreview(){},personalLocationPreview(){},
+  personalInspect:()=>({...times,startZone:zone,endZone:zone,owner:view.owner,subject:view.before,location:'Зал',revision})});
+ p.input(view.after);assert.equal(p.e.pNewLocation.value,'Зал');
+ assert.equal(p.e.pNewStart.value,'2030-03-04T10:00');assert.equal(p.e.pNewEnd.value,'2030-03-04T11:00');
+ return p;
+}
+const subjectStage=['a','one',view.before,view.after,revision];
+async function partialSubject(clear=false){
+ const p=await subjectOnly(),{e}=p;
+ assert.ok(!e.pLocationDraft.hidden&&!e.pLocationDraft.disabled);
+ if(clear){e.pClearLocation.checked=true;e.pClearLocation.onchange();}
+ else {e.pNewLocation.value='Кабинет';e.pNewLocation.oninput();}
+ await p.stage();partial(e,false);
+ const review=e.pSubjectDiff.textContent,save=p.click('Сохранить');assert.match(review,/После: <Новая>/);
+ await save();const q=partial(e);
+ function intact(){
+  assert.deepEqual(p.calls,[subjectStage]);assert.deepEqual(p.discarded,[]);assert.deepEqual(p.confirmed,[]);
+  assert.ok(!e.pDetail.hidden&&!e.pSubjectDraft.hidden);assert.equal(e.pSubjectDiff.textContent,review);
+  assert.equal(e.pNewSubject.value,view.after);assert.equal(e.pNewLocation.value,clear?'Зал':'Кабинет');
+  assert.equal(e.pClearLocation.checked,clear);
+ }
+ intact();return {p,e,save,q,intact};
+}
+for(const clear of [false,true])test(`Тема: ${clear?'очистка':'правка'} места требует нового согласия`,async()=>{
+ const {p,e,save,q,intact}=await partialSubject(clear);
+ await save();intact();assert.equal(partial(e).accept,q.accept);
+ await q.stay();partial(e,false);await q.accept();intact();
+ assert.ok(p.buttons().some(b=>b.textContent==='Сохранить'&&!b.disabled&&!b.hidden));
+ await p.click('Сохранить')();const fresh=partial(e);intact();
+ await q.accept();intact();assert.equal(partial(e).accept,fresh.accept);
+ const pending=fresh.accept();await fresh.accept();await pending;await save();partial(e,false);
+ assert.deepEqual(p.confirmed,[[staged.token]]);assert.deepEqual(p.discarded,[]);
+ assert.deepEqual(p.calls,[subjectStage,[staged.token]]);
+});
+for(const clear of [false,true])test(`Тема: подмена ${clear?'галки очистки':'места'} без события отменяет согласие`,async()=>{
+ const {p,e,q}=await partialSubject(clear);
+ if(clear)e.pClearLocation.checked=false;else e.pNewLocation.value='Другой зал';
+ await q.accept();assert.deepEqual(p.confirmed,[]);assert.deepEqual(p.calls,[subjectStage]);
+});
+for(const back of [true,false])test(`Тема: ${back?'Назад':'смена карточки'} отзывает обзор и согласие`,async()=>{
+ const {p,e,q,save}=await partialSubject();
+ if(back){await p.click('Назад')();p.click('Подготовить сохранение');}
+ else {await changeSelection(p);await p.open();}
+ partial(e,false);await p.stage();await q.accept();await save();
+ assert.deepEqual(p.discarded,[[staged.token]]);assert.deepEqual(p.confirmed,[]);
+ assert.deepEqual(p.calls,[subjectStage,['a',back?'one':'two',view.before,view.after,revision]]);
+});
+test('Тема без правки места сохраняется без вопроса',async()=>{
+ const p=await subjectOnly();await p.stage();partial(p.e,false);
+ await p.click('Сохранить')();partial(p.e,false);assert.deepEqual(p.confirmed,[[staged.token]]);
+});
+for(const route of ['выбор','ящик','вкладка'])for(const stay of [true,false]){
+ test(`Только тема, ${route}: ${stay?'остаться и сохранить':'отбросить'}`,async()=>{
+  const p=await subjectOnly(),{e}=p;await p.stage();const save=p.click('Сохранить');
+  assert.deepEqual(p.calls,[['a','one',view.before,view.after,revision]]);
+  if(route==='выбор')p.select('two');else if(route==='ящик')await p.owner('b');else await e.tabNew.onclick();
+  const q=question(e,route!=='выбор');await save();
+  assert.deepEqual(p.confirmed,[]);assert.deepEqual(p.discarded,[]);
+  assert.equal(e.pCandidate.value,'one');assert.equal(e.pNewSubject.value,view.after);
+  await (stay?q.stay:q.drop).onclick();assert.deepEqual(p.confirmed,[]);
+  if(stay){
+   assert.equal(e.owner.value,'a');assert.equal(e.personalForm.hidden,false);assert.equal(e.pDetail.hidden,false);
+   assert.equal(e.pCandidate.value,'one');assert.equal(p.click('Сохранить'),save);
+  }else{
+   assert.ok(e.pDetail.hidden);
+   if(route==='выбор')assert.equal(e.pCandidate.value,'two');
+   if(route==='ящик')assert.equal(e.owner.value,'b');
+   if(route==='вкладка')assert.ok(e.personalForm.hidden&&!e.newForm.hidden);
+   assert.deepEqual(p.discarded,[[staged.token]]);
+  }
+  await save();await save();assert.deepEqual(p.confirmed,stay?[[staged.token]]:[]);
+  assert.deepEqual(p.discarded,stay?[]:[[staged.token]]);
+ });
+}
+test('Только тема: после «Остаться» поздний токен отзывается, новый обзор сохраняется',async()=>{
+ const p=await subjectOnly(),d=deferred();let count=0;
+ p.api.personalSubjectStage=()=>++count===1?d.promise:staged;
+ const late=p.stage();assert.equal(count,1);p.select('two');await question(p.e).stay.onclick();assert.equal(p.e.pCandidate.value,'one');
+ d.resolve({...staged,token:'late'});await late;assert.deepEqual(p.discarded,[['late']]);assert.deepEqual(p.confirmed,[]);
+ await p.stage();assert.equal(count,2);await p.click('Сохранить')();
+ assert.deepEqual(p.confirmed,[[staged.token]]);assert.deepEqual(p.discarded,[['late']]);
+});
 async function standard(overrides={}){
  const log=[];
  const p=await page({
@@ -69,7 +195,7 @@ test('Без любого из трёх методов штатная карто
 test('Запрет до обзора отключает даже сохранённый обработчик подготовки',async()=>{
  const p=await standard(),prepare=p.click('Подготовить сохранение');
  p.warning('Запрет');await prepare();await readOnly(p);p.warning('');await prepare();assert.deepEqual(p.log,[]);
- p.warning('Запрет');await p.open();await readOnly(p);
+ p.warning('Запрет');await reopen(p);await readOnly(p);
 });
 test('Запрет после обзора отзывает токен и не возвращает старой кнопке право записи',async()=>{
  const p=await standard();await p.stage();const save=p.click('Сохранить');
@@ -114,7 +240,7 @@ test('Обзор, возврат и однократное сохранение 
  assert.ok(e.pSubjectDraft.hidden&&e.pDetail.hidden&&e.review.hidden);assert.equal(e.pSubject.value,'Черновик');
 });
 test('Строгие ответы и неопределённый исход без повтора',async()=>{
- const {api,open,stage,click,buttons,e,discarded,confirmed}=await page();
+ const p=await page(),{api,open,stage,click,buttons,e,discarded,confirmed}=p;
  for(const patch of [{owner:'b'},{before:''},{after:''},{token:' '},{token:1},{extra:true}]){
   api.personalSubjectStage=()=>({...staged,...patch});await stage();assert.ok(!buttons().some(b=>b.textContent==='Сохранить'));
   assert.doesNotMatch(e.pSubjectDiff.textContent,/секрет/);
@@ -122,7 +248,8 @@ test('Строгие ответы и неопределённый исход б�
  assert.deepEqual(discarded,Array.from({length:4},()=>[staged.token]));
  api.personalSubjectStage=()=>staged;
  for(const patch of [null,{verified:1},{verified:false},{owner:'b'},{before:''},{after:''},{extra:true}]){
-  await open();let n=0;api.personalSubjectConfirm=()=>{n++;if(!patch)throw Error('секрет');return {...verified,...patch};};
+  if(patch===null)await reopen(p);else await open();
+  let n=0;api.personalSubjectConfirm=()=>{n++;if(!patch)throw Error('секрет');return {...verified,...patch};};
   const prepare=click('Подготовить сохранение');await prepare();const save=click('Сохранить');await save();await save();await prepare();
   assert.equal(n,1);assert.ok(e.pSubjectDraft.hidden);assert.match(e.pBrowseStatus.textContent,/неизвест|неопредел/i);
   assert.doesNotMatch(e.pBrowseStatus.textContent,/секрет|сохранен[аоы]/i);
@@ -136,8 +263,8 @@ test('Ввод, отмена, выбор и ящик сбрасывают обз
   const prepare=p.click('Подготовить сохранение'),late=prepare();prepare();assert.equal(n,1);
   if(change==='ввод'){p.input('Иная');p.input();}
   if(change==='отмена'){p.click('Отмена')();await p.open();}
-  if(change==='выбор'){p.select('two');p.select('one');await p.open();}
-  if(change==='ящик'){await p.owner('b');await p.owner('a');await p.e.pList.onclick();p.select('one');await p.open();}
+  if(change==='выбор'){await changeSelection(p);p.select('one');await p.open();}
+  if(change==='ящик'){await changeOwner(p);await p.owner('a');await p.e.pList.onclick();p.select('one');await p.open();}
   d.resolve(staged);await late;assert.equal(p.e.pSubjectDiff.textContent,'');
   await p.stage();const save=p.click('Сохранить');p.input('Иная');p.input();await save();assert.deepEqual(p.calls,[]);
   assert.deepEqual(p.discarded,[[staged.token],[staged.token]],change);assert.deepEqual(p.confirmed,[]);
@@ -146,7 +273,7 @@ test('Ввод, отмена, выбор и ящик сбрасывают обз
 test('Обработчики прежней карточки не действуют после возврата в тот же ящик',async()=>{
  const p=await page(),oldInput=p.e.pNewSubject.oninput,oldCancel=p.click('Отмена'),oldStage=p.click('Подготовить сохранение');
  await oldStage();const save=p.click('Сохранить'),back=p.click('Назад');
- await p.owner('b');await p.owner('a');await p.e.pList.onclick();p.select('one');await p.open();
+ await changeOwner(p);await p.owner('a');await p.e.pList.onclick();p.select('one');await p.open();
  await p.stage();const review=p.e.pSubjectDiff.textContent;
  oldInput();oldCancel();await oldStage();back();await save();
  assert.equal(p.calls.length,2);assert.equal(p.e.pSubjectDiff.textContent,review);
@@ -167,10 +294,12 @@ test('Сброс отзывает только текущий обзор, ста
  const p=await page({personalSubjectStage:()=>({...view,token:`t${++n}`})});
  await p.stage();const back=p.click('Назад'),save=p.click('Сохранить');back();
  await p.stage();back();await save();assert.deepEqual(p.discarded,[['t1']]);
- p.input();await p.stage();p.select('two');await p.open();await p.stage();
- await p.e.pList.onclick();p.select('one');await p.open();await p.stage();
- p.e.pSearch.value='Кэш';p.e.pSearch.oninput();p.select('two');await p.open();await p.stage();
- await p.owner('b');await p.owner('a');await p.e.pList.onclick();p.select('one');await p.open();
+ p.input();await p.stage();await changeSelection(p);await p.open();await p.stage();
+ await p.e.pList.onclick();await question(p.e).drop.onclick();assert.ok(p.e.pDetail.hidden);assert.equal(p.e.pCandidate.value,'');
+ assert.ok(p.e.pCandidate.children.some(n=>n.value==='one'));p.select('one');await p.open();await p.stage();
+ p.e.pSearch.value='Кэш';p.e.pSearch.oninput();await question(p.e).drop.onclick();
+ assert.equal(p.e.pSearch.value,'Кэш');assert.ok(p.e.pDetail.hidden);p.select('two');await p.open();await p.stage();
+ await changeOwner(p);await p.owner('a');await p.e.pList.onclick();p.select('one');await p.open();
  await p.stage();await p.click('Сохранить')();
  assert.deepEqual(p.discarded,[['t1'],['t2'],['t3'],['t4'],['t5'],['t6']]);
  assert.deepEqual(p.confirmed,[['t7']]);

@@ -28,13 +28,16 @@ function buildMailboxes(entries,request){
   labels.add(label);readers.add(readerSmtp);
   // Проверяем явную привязку на пути render и перед каждым чтением.
   // История снимков остаётся у исходного драйвера, а не у обёртки.
-  const methods=request&&['binding','identity','folder','calendarView'].map(key=>[key,own(readDriver,key)]);
+  const methods=request&&[
+   [driver,'binding'],[driver,'page'],
+   [readDriver,'binding'],[readDriver,'identity'],[readDriver,'folder'],[readDriver,'calendarView']
+  ].map(([target,key])=>[target,key,own(target,key)]);
   let revoked=false;
   function current(){
    if(revoked)return false;
    if(own(entries,i)!==entry||own(entry,'catalogDriver')!==driver||own(entry,'readDriver')!==readDriver||
       own(entry,'binding')!==binding||own(binding,'readerSmtp')!==readerSmtp||own(binding,'gen')!==gen||
-      (request&&methods.some(([key,fn])=>own(readDriver,key)!==fn)))revoked=true;
+      (request&&methods.some(([target,key,fn])=>own(target,key)!==fn)))revoked=true;
    return !revoked;
   }
   const source=request?readDriver:createSharedIdentitySource(readDriver);

@@ -74,7 +74,13 @@ test('Поздний ответ после правки, смены карточ
   let resolve;const pending=new Promise(r=>{resolve=r;});const {mode,minutes,button,e,warning,select,text}=await page({},()=>pending);
   mode('on');minutes('0');const first=button.onclick();assert.ok(button.disabled);
   if(action==='edit'){minutes('5');minutes('0');}
-  if(action==='select'){select('two');await e.pOpen.onclick();}
+  if(action==='select'){
+   select('two');assert.equal(e.pCandidate.value,'one');assert.equal(e.pReminderMinutes.value,'0');
+   const prompt=e.pBrowse.children.flatMap(n=>n.children);
+   assert.equal(prompt.find(n=>n.id==='pDescriptionWarning')?.textContent,'Несохранённые изменения напоминания будут потеряны. Изменить выбор записи?');
+   await prompt.find(n=>n.id==='pDescriptionDrop').onclick();assert.equal(e.pCandidate.value,'two');
+   await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);assert.equal(e.pReminderMode.value,'off');
+  }
   if(action==='block'){warning('TB163+');warning('');}
   resolve(ok);await first;assert.equal(text(),'');
  }

@@ -222,6 +222,9 @@ var MeetingController = class {
     const operation=this.#personalConfirmations.get(check),personalOp=operation?.field??'subject';
     if(change&&personalOp==='categories')this.#parsePersonalCategories(after);
     else if(change&&personalOp==='details')this.#checkDetailsTarget(after);
+    else if(change&&(personalOp==='schedule'||personalOp==='schedulePair')){
+      if(typeof after!=='string'||after!==operation.scheduleTarget)this.fail('InvalidDraft');
+    }
     else if(change&&(typeof after!=='string'||(!after&&personalOp!=='location')||after.length>255||after!==after.trim()||
        /[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]/u.test(after)))this.fail('InvalidDraft');
     const sync=value=>{
@@ -249,7 +252,10 @@ var MeetingController = class {
       guard();
       const entries=await this.h.readJournal(b);
       guard();
-      if(Object.prototype.hasOwnProperty.call(entries,alias))this.fail('Uncertain');
+      if(Object.prototype.hasOwnProperty.call(entries,alias)){
+        if(operation)this.#failPersonalEditOccupied();
+        this.fail('Uncertain');
+      }
       if(!change)return;
       if(Object.keys(entries).length>=4096)this.fail('JournalFull');
       const entry={state:'pending',at:Date.now(),personalOp,item:id,ck:change.ck,target};
@@ -305,10 +311,11 @@ var MeetingController = class {
     if(this.personalEdits.get(token)?.field!==field)return false;
     return this.personalEdits.delete(token);
   }
-  #consumePersonalEdit(token){
+  #consumePersonalEdit(token,field){
     const p=this.personalEdits.get(token);
+    // Только для пары проверяем совместимость в обе стороны до поглощения.
+    if(!p||(p.field==='schedulePair')!==(field==='schedulePair'))this.fail('PreviewExpired');
     this.personalEdits.delete(token);
-    if(!p)this.fail('PreviewExpired');
     return p;
   }
   async personalSubjectTake(token){
@@ -317,6 +324,13 @@ var MeetingController = class {
     return this.#verifyPersonalEdit(p,false);
   }
   #confirmingEdits=new Set();
+  #occupiedPersonalEdits=new WeakSet();
+  #failPersonalEditOccupied(){
+    const error=new Ews.Fault('Uncertain');
+    this.#occupiedPersonalEdits.add(error);
+    throw error;
+  }
+  isPersonalEditOccupied(error){return this.#occupiedPersonalEdits.has(error);}
   async personalSubjectReconcile(key,id){return this.#reconcilePersonalEdit('subject',key,id);}
   async personalLocationReconcile(key,id){return this.#reconcilePersonalEdit('location',key,id);}
   async personalBusyReconcile(key,id){return this.#reconcilePersonalEdit('busy',key,id);}
@@ -325,6 +339,7 @@ var MeetingController = class {
   async personalDetailsReconcile(key,id){return this.#reconcilePersonalEdit('details',key,id);}
   async personalReminderReconcile(key,id){return this.#reconcilePersonalEdit('reminder',key,id);}
   async personalTimeReconcile(key,id){return this.#reconcilePersonalEdit('time',key,id);}
+  async personalScheduleReconcile(key,id){return this.#reconcilePersonalEdit('schedule',key,id);}
   async personalDaysReconcile(key,id){return this.#reconcilePersonalEdit('days',key,id);}
   async personalDeleteReconcile(key,id){return this.#reconcilePersonalEdit('delete',key,id);}
   async personalTimeStage(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision){
@@ -409,6 +424,32 @@ var MeetingController = class {
     };
     return {b,hash,owner,p,guard,digest,aliasFor,validate};
   }
+  #personalPendingFields=new Set(['subject','location','time','days','busy','reminder','sensitivity','categories','details','schedule','schedulePair','delete']);
+  async personalItemPending(key,id){
+    this.personalEditAllowed();
+    if(arguments.length!==2||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v)))this.fail('InvalidId');
+    const {b,hash,owner,p,guard,aliasFor,validate}=this.#personalJournalContext(key);
+    const slot=JSON.stringify([hash,id]);
+    const check=()=>{guard();if(this.#confirmingEdits.has(slot))this.fail('Uncertain');};
+    this.activePersonalEdits.add(p);
+    try{
+      check();
+      const field=await this.withJournalQueue(hash,async()=>{
+        check();
+        const entries=await this.h.readJournal(b);
+        check();
+        if(!entries||typeof entries!=='object'||Array.isArray(entries))this.fail('JournalInvalid');
+        const alias=aliasFor(id);
+        if(!Object.hasOwn(entries,alias))return null;
+        const entry=entries[alias],op=entry?.personalOp;
+        if(!this.#personalPendingFields.has(op))this.fail('JournalInvalid');
+        validate(entry,op,id);
+        return op;
+      });
+      check();
+      return {owner,id,field};
+    }finally{this.activePersonalEdits.delete(p);}
+  }
   personalDeletePending(key){return this.#personalPending(true,key,arguments.length);}
   personalEditPending(key){return this.#personalPending(false,key,arguments.length);}
   async #personalPending(deleting,key,count){
@@ -429,7 +470,11 @@ var MeetingController = class {
           const e=entries[alias];
           if(e?.state==='sent')continue;
           const field=e?.personalOp;
-          if(deleting?field!=='delete':!['subject','location','time','days','busy','reminder','sensitivity','categories','details'].includes(field))continue;
+          if(!this.#personalPendingFields.has(field)){
+            if(e?.state==='pending'&&this.#personalRef(e.item)&&alias===aliasFor(e.item))this.fail('JournalInvalid');
+            continue;
+          }
+          if(deleting!==(field==='delete'))continue;
           const id=e.item;
           if(!this.#personalRef(id)||/\p{Bidi_Control}/u.test(id)||alias!==aliasFor(id))this.fail('JournalInvalid');
           const {at}=validate(e,field,id);
@@ -479,7 +524,7 @@ var MeetingController = class {
         catch(e){if(!(e instanceof Ews.Fault&&e.code==='InvalidResponse'))throw e;}
       }
       if(!missing){
-        const range=field==='time'||field==='days',reminder=field==='reminder';
+        const schedule=field==='schedule'||field==='schedulePair',range=schedule||field==='time'||field==='days',reminder=field==='reminder';
         const d=deleting?W.personalDeleteRead(ctx.parser,xml):W.personalModifyRead(ctx.parser,xml,range,reminder);
         let target=deleting?null:reminder?this.#personalReminderValue(d):d[field];
         if(field==='details')target=this.#detailsTarget(d,'InvalidResponse');
@@ -504,7 +549,8 @@ var MeetingController = class {
           const days=field==='days',start=days?d.start:this.#utcMinute(d.start),end=days?d.end:this.#utcMinute(d.end);
           const valid=days?d.allDay===true&&this.#personalDay(start)&&this.#personalDay(end):!d.allDay&&start&&end;
           target=valid&&start<end&&typeof d.startTz==='string'&&d.startTz&&d.startTz===d.endTz
-            ?this.#timeTarget(d.startTz,{start,end}):null;
+            ?schedule?JSON.stringify([d.subject,d.location,d.startTz,start,end]):this.#timeTarget(d.startTz,{start,end})
+            :null;
         }
         match=target!==null&&digest(target)===original.target;
       }
@@ -528,16 +574,20 @@ var MeetingController = class {
   async personalDetailsConfirm(token){return this.#takeLockedPersonalEdit(token,'details',true);}
   async personalReminderConfirm(token){return this.#takeLockedPersonalEdit(token,'reminder',true);}
   async personalTimeConfirm(token){return this.#takeLockedPersonalEdit(token,'time',true);}
+  async personalScheduleConfirm(token){return this.#takeLockedPersonalEdit(token,'schedule',true);}
   async personalDaysConfirm(token){return this.#takeLockedPersonalEdit(token,'days',true);}
   async personalDeleteConfirm(token){return this.#takeLockedPersonalEdit(token,'delete',true);}
   async personalDeleteTake(token){return this.#takeLockedPersonalEdit(token,'delete',false);}
   async #takeLockedPersonalEdit(token,field,confirm){
-    const p=this.#consumePersonalEdit(token);
+    const p=this.#consumePersonalEdit(token,field);
     this.personalEditAllowed();
     // Захватываем запись до первого чтения: ответ старого GetItem может прийти
     // уже после того, как другое подтверждение сняло свой резерв в журнале.
     const key=JSON.stringify([p.hash,p.id]);
-    if(this.#confirmingEdits.has(key))this.fail('Uncertain');
+    if(this.#confirmingEdits.has(key)){
+      if(confirm)this.#failPersonalEditOccupied();
+      this.fail('Uncertain');
+    }
     if(p.field!==field)this.fail('PreviewExpired');
     this.#confirmingEdits.add(key);
     try{return await this.#verifyPersonalEdit(p,false,confirm);}
@@ -547,6 +597,8 @@ var MeetingController = class {
   #personalConfirmations=new WeakMap();
   async #verifyPersonalEdit(p,stage,confirm=false){
     const {field,key,id,expected,value,revision,selection,hash}=p,{b}=selection;
+    if(confirm&&!['subject','location','busy','sensitivity','categories','details','reminder','time','schedule','schedulePair','days','delete'].includes(field))
+      this.fail('PreviewExpired');
     const guard=()=>{
       this.personalEditAllowed();
       if(p.revoked||!stage&&Date.now()>=p.expires)this.fail('PreviewExpired');
@@ -561,6 +613,7 @@ var MeetingController = class {
       await this.personalSubjectUnlocked(b,id,guard);
       guard();
       const current={...selection,check:guard};
+      if((field==='schedule'||field==='schedulePair')&&(stage||confirm))current.scheduleEdit=p;
       const view=field==='delete'?await this.#comparePersonalDelete(key,id,revision,current):
         field==='reminder'?await this.#comparePersonalReminder(key,id,expected,value,revision,current):
         await this.#comparePersonalEdit(field,key,id,expected,value,revision,true,current);
@@ -599,24 +652,33 @@ var MeetingController = class {
     const operation=this.#personalConfirmations.get(guard),{ctx,d,field}=operation,W=this.W;
     const {b,parser}=ctx,{id,ck}=d,{after}=view,hash=b.hash;
     if(typeof W.personalSubjectAck!=='function')this.fail('Unavailable');
-    const time=field==='time',days=field==='days',range=time||days,reminder=field==='reminder';
+    const pair=field==='schedulePair',schedule=field==='schedule'||pair;
+    const time=field==='time'||schedule,days=field==='days',range=time||days,reminder=field==='reminder';
     const categories=field==='categories',details=field==='details';
-    const target=details?this.#detailsTarget(after):categories?JSON.stringify(after):range?this.#timeTarget(view.zoneId,after):after;
+    if(schedule){
+      if(typeof (pair?W.personalSchedulePairUpdate:W.personalScheduleUpdate)!=='function')this.fail('Unavailable');
+      operation.scheduleTarget=JSON.stringify([after.subject,after.location,view.zoneId,after.start,after.end]);
+    }
+    const target=schedule?operation.scheduleTarget:details?this.#detailsTarget(after):categories?JSON.stringify(after):range?this.#timeTarget(view.zoneId,after):after;
     if(details&&typeof W.personalDetailsUpdate!=='function')this.fail('Unavailable');
-    let body=details?null:days?W.personalDaysUpdate(id,ck,view.zoneId,view.before.start,view.before.end,after.start,after.end):
+    let body=details||schedule?null:days?W.personalDaysUpdate(id,ck,view.zoneId,view.before.start,view.before.end,after.start,after.end):
       time?W.personalTimeUpdate(id,ck,view.before.start,view.before.end,after.start,after.end):
       field==='busy'?W.personalBusyUpdate(id,ck,after):
       field==='sensitivity'?W.personalSensitivityUpdate(id,ck,after):
       categories?W.personalCategoriesUpdate(id,ck,target):
       reminder?W.personalReminderUpdate(id,ck,after):
-      field==='location'?W.personalLocationUpdate(id,ck,after):W.personalSubjectUpdate(id,ck,after);
+      field==='location'?W.personalLocationUpdate(id,ck,after):
+      field==='subject'?W.personalSubjectUpdate(id,ck,after):this.fail('PreviewExpired');
     await this.personalSubjectReserve(b,id,ck,target,guard);
     const {alias,pending}=operation;
     if(!pending)this.fail('JournalInvalid');
     guard();
     try{
-      if(details){
-        body=W.personalDetailsUpdate(id,ck,after.subject,after.location);
+      if(details||schedule){
+        body=pair?W.personalSchedulePairUpdate(id,ck,view.before.subject,view.before.location,after.subject,after.location,
+          view.before.start,view.before.end,after.start,after.end):
+          schedule?W.personalScheduleUpdate(id,ck,after.subject,after.location,view.before.start,view.before.end,after.start,after.end):
+          W.personalDetailsUpdate(id,ck,after.subject,after.location);
         guard();
       }
       const answer=await ctx.call('UpdateItem',body);
@@ -680,7 +742,7 @@ var MeetingController = class {
     if(field==='categories')return this.#comparePersonalCategories(key,id,expected,value,revision,selection);
     if(field==='days')return this.#comparePersonalDays(key,id,expected,value,revision,selection);
     if(field==='details')return this.#comparePersonalDetails(key,id,expected,value,revision,selection);
-    if(field==='schedule')return this.#comparePersonalSchedule(key,id,expected,value,revision,selection);
+    if(field==='schedule'||field==='schedulePair')return this.#comparePersonalSchedule(key,id,expected,value,revision,selection);
     if(field==='description')return this.#comparePersonalDescription(key,id,expected,value,revision,selection);
     const after=field==='time'?null:this.#personalDraft(field,key,id,expected,value,revision);
     selection??=this.personalSelection(key,id);
@@ -815,19 +877,22 @@ var MeetingController = class {
     const {expected,value}=this.#personalDetailsDraft(...arguments);
     return this.#stagePersonalEdit('details',key,id,expected,value,revision);
   }
-  #personalDetailsDraft(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision){
-    if(arguments.length!==7||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
+  #personalDetailsDraft(...args){return this.#personalTextDraft(2,...args);}
+  #personalTextDraft(changes,key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision){
+    if(arguments.length!==8||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v))||
        ![expectedSubject,newSubject].every(v=>this.#validPersonalText(v))||
        ![expectedLocation,newLocation].every(v=>v===''||this.#validPersonalText(v))||
-       expectedSubject===newSubject||expectedLocation===newLocation||!this.validPersonalRevision(revision))
+       Number(expectedSubject!==newSubject)+Number(expectedLocation!==newLocation)!==changes||!this.validPersonalRevision(revision))
       this.fail('InvalidDraft');
     return {expected:Object.freeze({subject:expectedSubject,location:expectedLocation}),
       value:Object.freeze({subject:newSubject,location:newLocation})};
   }
-  #personalScheduleDraft(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
-                         newSubject,newLocation,newStart,newEnd,revision){
-    if(arguments.length!==12)this.fail('InvalidDraft');
-    const {expected,value}=this.#personalDetailsDraft(key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision);
+  #personalScheduleDraft(...args){return this.#scheduleDraft(2,args);}
+  #scheduleDraft(changes,args){
+    if(args.length!==12)this.fail('InvalidDraft');
+    const [key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+           newSubject,newLocation,newStart,newEnd,revision]=args;
+    const {expected,value}=this.#personalTextDraft(changes,key,id,expectedSubject,expectedLocation,newSubject,newLocation,revision);
     this.#personalTimeDraft(key,id,expectedStart,expectedEnd,zoneId,newStart,newEnd,revision);
     const start=this.#utcMinute(expectedStart),end=this.#utcMinute(expectedEnd);
     if(!start||!end||start>=end||![start,end,newStart,newEnd].every(v=>this.#personalDay(v.slice(0,10)))||
@@ -844,13 +909,30 @@ var MeetingController = class {
   async personalScheduleTake(token){return this.#takeLockedPersonalEdit(token,'schedule',false);}
   async personalScheduleCheck(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
                               newSubject,newLocation,newStart,newEnd,revision){
-    const {expected,value}=this.#personalScheduleDraft(...arguments);
+    return this.#checkSchedule(key,id,revision,this.#personalScheduleDraft(...arguments));
+  }
+  async personalSchedulePairCheck(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                                  newSubject,newLocation,newStart,newEnd,revision){
+    return this.#checkSchedule(key,id,revision,this.#scheduleDraft(1,arguments));
+  }
+  async personalSchedulePairStage(key,id,expectedSubject,expectedLocation,expectedStart,expectedEnd,zoneId,
+                                 newSubject,newLocation,newStart,newEnd,revision){
+    const {expected,value}=this.#scheduleDraft(1,arguments);
+    return this.#stagePersonalEdit('schedulePair',key,id,expected,value,revision);
+  }
+  personalSchedulePairDiscard(token){return this.#discardPersonalEdit(token,'schedulePair');}
+  async personalSchedulePairConfirm(token){return this.#takeLockedPersonalEdit(token,'schedulePair',true);}
+  async personalSchedulePairReconcile(key,id){return this.#reconcilePersonalEdit('schedulePair',key,id);}
+  #checkSchedule(key,id,revision,{expected,value}){
     this.personalEditAllowed();
     const selection=this.personalSelection(key,id);
     const check=()=>{this.personalEditAllowed();selection.check();};
     return this.#comparePersonalSchedule(key,id,expected,value,revision,{...selection,check});
   }
   async #comparePersonalSchedule(key,id,expected,value,revision,selection){
+    const operation=this.#personalConfirmations.get(selection.check);
+    if(operation)this.#scheduleDraft(operation.field==='schedulePair'?1:2,[key,id,expected.subject,expected.location,
+      expected.expectedStart,expected.expectedEnd,expected.zoneId,value.subject,value.location,value.newStart,value.newEnd,revision]);
     const view=await this.personalInspection(key,id,selection,true,true);
     selection.check();
     if(view.owner!==selection.owner)this.fail('IdentityChanged');
@@ -1004,6 +1086,12 @@ var MeetingController = class {
     if(d.folder!==folder)this.fail('WrongFolder');
     if(d.ck!==ck)this.fail('Stale');
     if(d.organizer!==owner&&(strict||d.organizer!==''))this.fail('WrongPrincipal');
+    if(selection.scheduleEdit){
+      // Ревизия не охватывает занятость, категории и другие поля строгого чтения.
+      const snapshot=JSON.stringify(Object.keys(d).sort().map(k=>[k,d[k]]));
+      if(!operation)selection.scheduleEdit.snapshot=snapshot;
+      else if(selection.scheduleEdit.snapshot!==snapshot)this.fail('Stale');
+    }
     const {subject,start,end,location,busy,sensitivity}=d;
     if((d.allDay===true)!==dateOnly)this.fail('Stale');
     const same=(actual,cached)=>dateOnly?actual===cached:Date.parse(actual)===Date.parse(cached);

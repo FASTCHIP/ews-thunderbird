@@ -9,14 +9,14 @@ const source=read('api').split('var {ExtensionUtils}')[0].replace('/* @ews:stati
 const owner='me@example.invalid',hash=v=>createHash('sha256').update(v).digest('hex');
 const text=' \tПлан\n😀  \n',reads=['auth','GetFolder','GetFolder','GetItem'],order=['journal',...reads,'journal'];
 const expired={code:'PreviewExpired'};
-async function setup(t,days=false){
+async function setup(t,days=false,code=source){
   const row={id:'i',ck:'v',title:'Тема',itemType:'Single',cancelled:false,guests:[],dateOnly:false,
     a:'2028-02-29T09:00:00Z',b:'2028-02-29T10:00:00Z'};
   if(days)Object.assign(row,{dateOnly:true,startTz:'UTC',a:'2028-02-29',b:'2028-03-01'});
   const box={key:'k',gen:1,email:owner,hash:hash('box'),ready:true,c:{getProperty:()=>false},rows:[row]};
   const alias=hash(JSON.stringify(['personal-edit-lock-v1',box.hash,'i']));
   const s={ck:row.ck,version:162,text},calls=[],writes=[];
-  const ctx=vm.createContext({writeRestricted:()=>s.version>=163});vm.runInContext(source,ctx);
+  const ctx=vm.createContext({writeRestricted:()=>s.version>=163});vm.runInContext(code,ctx);
   const {Ews:{m,t:ns,soap},OccurrenceController}=ctx.makeEwsRuntime(URL);
   const n=(localName,v=[],attrs={},namespaceURI=ns)=>({localName,namespaceURI,children:Array.isArray(v)?v:[],
     textContent:typeof v==='string'?v:v.map(c=>c.textContent).join(''),getAttribute:k=>attrs[k]??null,
@@ -60,6 +60,8 @@ async function setup(t,days=false){
     for(const map of [c.personalEdits,c.activePersonalEdits,c.journalQueues,c.locks])a.equal(map.size,0);});
   return Object.assign(s,{c,args,trace,stage,take,box,row});
 }
+module.exports={setup,source};
+if(require.main===module){
 test('Точное описание, очистка и подмена результата; Check без журнала',async t=>{
   const s=await setup(t),{c,args,trace,stage,take}=s;
   for(const [before,after] of [[text,''],['','\tА\n '],[text,text.trimEnd()],[text,'😀'.repeat(8000)]]){
@@ -192,3 +194,4 @@ test('Одновременный Take другого токена того же 
   const first=s.take(p.token);await a.rejects(s.take(q.token),{code:'Uncertain'});
   await first;s.trace();await a.rejects(s.take(q.token),expired);
 });
+}

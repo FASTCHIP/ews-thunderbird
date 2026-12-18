@@ -19,6 +19,7 @@ async function page(adapter=true,writeWarning='',methods=[]){
  },querySelectorAll:()=>[]};
  const item={owner,revision,description:before,subject:'Планы',location:'Зал',start:'2030-03-04T10:00:00Z',end:'2030-03-04T11:00:00Z'};
  const zone={id:'UTC',timeZone:'UTC'};
+ if(methods.includes('files'))item.attachmentInfo={files:[{name:'План.txt',size:10}],partial:false};
  if(methods.includes('crlf'))item.description='Строка\r\nДругая';
  if(methods.includes('days'))Object.assign(item,{allDay:true,start:'2030-03-04',end:'2030-03-05',startZone:zone,endZone:zone});
  const api={inspect:()=>({writeWarning,calendars:[{key:'a',mail:owner},{key:'b',mail:'b@example.invalid'}]}),
@@ -34,6 +35,8 @@ async function page(adapter=true,writeWarning='',methods=[]){
  if(methods.includes('days'))Object.assign(api,{
   personalDaysCheck(){},personalDaysStage(){calls.push('даты');return p.daysReply;},
   personalDaysDiscard(t){calls.push(['отзыв',t]);},personalDaysConfirm(){calls.push('запись дат');}});
+ if(methods.includes('confirm'))api.personalDescriptionConfirm=()=>calls.push('запись описания');
+ if(methods.includes('local'))delete api.personalDescriptionCheck;
  if(adapter==='partial')delete editor.discard;
  if(methods.includes('stage'))api.personalDescriptionStage=function(...a){assert.equal(this,api);calls.push(a);return p.reply;};
  if(methods.includes('discard'))api.personalDescriptionDiscard=function(...a){assert.equal(this,api);calls.push(['отзыв',...a]);};
@@ -49,7 +52,7 @@ async function page(adapter=true,writeWarning='',methods=[]){
  p.revoke=()=>ctx.applyWriteMode({calendars:[]});
  const box=e.pBrowse.children.find(n=>n.id==='pDescriptionDraft'),get=id=>box.children.find(n=>n.id===id),edit=get('pEditDescription');
  const button=text=>box.children.find(n=>!n.hidden&&n.tag==='button'&&n.type==='button'&&n.textContent===text);
- const change=value=>{edit.value=value;edit.oninput();};change(after);
+ const change=value=>{edit.value=value;edit.oninput();};if(!methods.includes('initial'))change(after);
  return Object.assign(p,{button,change,edit,open,mailbox,close:()=>closed.forEach(fn=>fn()),block:()=>ctx.applyWriteMode({writeWarning:'TB163+'}),
   text:()=>get('pDescriptionDiff').textContent,run:()=>button(stage).onclick(),back:()=>button('Назад')});
 }
@@ -63,6 +66,42 @@ test('Штатная страница и неполный адаптер: тол
  }
 });
 const standard=(warning='')=>page(false,warning,['stage','discard']);
+function safety(p,value){
+ const box=p.e.pBrowse.children.find(n=>!n.hidden&&n.id==='pDescriptionDraft');
+ const hint=box.children.find(n=>!n.hidden&&n.id==='pDescriptionHint');
+ assert.equal(p.edit.value,value);
+ assert.match(hint.textContent,/Сохранение описания недоступно: нельзя гарантировать сохранность исходного форматирования \(HTML\/RTF\) и вложений\./);
+ assert.match(hint.textContent,/Исходный формат не проверен\..*Ничего не сохранено\./);
+ if(value!==before)assert.match(hint.textContent,/верните исходное описание/);
+ for(const node of [p.edit,...box.children.filter(n=>!n.hidden&&n.tag==='button')]){
+  assert.doesNotMatch(node.textContent,/сохранить|подтвердить/i);
+  assert.equal(node['aria-describedby'],node===p.back()?'pDescriptionHint pDescriptionDiff':'pDescriptionHint');
+ }
+ return hint.textContent;
+}
+test('Ограничение сохранения доступно до ввода и после правки без сверки или обзора',async()=>{
+ for(const mode of ['local','check','TB163+']){
+  const p=await page(false,mode==='TB163+'?mode:'',['initial',mode]);
+  safety(p,before);p.change(after);safety(p,after);assert.deepEqual(p.calls,[]);
+ }
+});
+test('Успешная сверка текста и обзор не разрешают запись даже при поддельном Confirm',async()=>{
+ let initial;
+ for(const files of [false,true]){
+  const p=await page(false,'',['initial','stage','discard','confirm',...(files?['files']:[])]);
+  assert.match(p.e.pDetail.textContent,files?/Вложения: План\.txt/:/Вложения: нет данных/);
+  const hint=safety(p,before);initial??=hint;assert.equal(hint,initial);
+  assert.match(hint,/сверка проверяет исходный текст в Exchange/);
+  p.change(after);const dirty=safety(p,after);
+  await p.button('Сверить описание').onclick();assert.match(p.text(),/^Описание сверено/);
+  assert.equal(safety(p,after),dirty);
+  await p.run();assert.match(p.text(),/^Обзор описания/);assert.equal(p.focus,p.back());
+  assert.equal(safety(p,after),dirty);
+  p.back().onclick();assert.equal(p.focus,p.edit);assert.equal(p.text(),'');
+  assert.equal(safety(p,after),dirty);assert.equal(p.e.pBody.value,'Создание');
+  assert.deepEqual(p.calls,[['сверка',...args],args,['отзыв',token]]);
+ }
+});
 test('Штатная страница: обзор с предупреждением и точный однократный отзыв по Назад',async()=>{
  const p=await standard();p.button('Сравнить описание').onclick();assert.ok(p.text().includes(after));
  await p.button('Сверить описание').onclick();assert.match(p.text(),/^Описание сверено/);
@@ -203,6 +242,32 @@ test('Исходный и недопустимый текст не переда�
   p.change(value);await p.run();assert.equal(p.back(),undefined);
  }
  assert.deepEqual(p.calls,[]);
+});
+test('После штатной отмены темы доступны обзор описания и Назад без записи',async()=>{
+ const p=await page(false,'',['stage','discard','confirm']);
+ const {pNewSubject:field,pSubjectDraft:draft,pSubjectActions:actions}=p.e;
+ assert.equal(field.value,'Планы');field.value='Дом';field.oninput();
+ assert.equal(p.button(stage).disabled,true);await p.run();assert.deepEqual(p.calls,[]);
+ actions.children.find(n=>n.textContent==='Отмена').onclick();
+ assert.equal(p.button(stage).disabled,false);await p.run();
+ assert.match(p.text(),/^Обзор описания/);safety(p,after);
+ const back=p.back().onclick;back();back();
+ assert.equal(p.text(),'');assert.equal(p.edit.value,after);assert.equal(p.e.pBody.value,'Создание');
+ assert.equal(draft.hidden,true);assert.equal(field.value,'');assert.equal(field.oninput,null);
+ assert.deepEqual(p.calls,[args,['отзыв',token]]);
+});
+test('Скрытие, подмена и скрытый ввод темы не разрешают обзор описания',async()=>{
+ for(const cancelled of [false,true])for(const tamper of [
+  e=>{e.pSubjectDraft.hidden=!cancelled;},e=>{e.pNewSubject.oninput=()=>{};},
+  e=>{e.pNewSubject.value=cancelled?'Планы':'';},e=>{e.pSubjectDraft.isConnected=false;},
+  e=>{e.pNewSubject={...e.pNewSubject};},e=>{e.pSubjectDraft={...e.pSubjectDraft};},
+  e=>{e.pSubjectDraft.contains=()=>false;},e=>{e.pBrowse.contains=n=>n!==e.pSubjectDraft;}
+ ]){
+  const p=await standard(),{e}=p;
+  if(cancelled)e.pSubjectActions.children.find(n=>n.textContent==='Отмена').onclick();
+  assert.equal(p.button(stage).disabled,false);tamper(e);await p.run();
+  assert.deepEqual(p.calls,[]);assert.equal(p.edit.value,after);
+ }
 });
 test('Соседняя правка и обзор темы не затираются',async()=>{
  const p=await page(),field=p.e.pNewSubject;field.value='Дом';field.oninput();await p.run();assert.equal(field.value,'Дом');assert.deepEqual(p.calls,[]);

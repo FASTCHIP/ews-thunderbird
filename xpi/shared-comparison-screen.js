@@ -1,5 +1,5 @@
 'use strict';
-const {createSharedComparison,sharedChoices}=require('./shared-comparison.js');
+const {createSharedComparison,sharedChoices,requestSharedChoices}=require('./shared-comparison.js');
 const {mountSharedBox,busyByDay}=require('./shared-screen.js');
 const {periodBounds,adjacentPeriod}=require('./shared-period.js');
 const commonLabel='Одновременная занятость (UTC)';
@@ -50,7 +50,10 @@ function createSharedComparisonSession(root,entries){
 function createSharedView(root,entries){
  return session(root,entries,true);
 }
-function session(root,entries,withMode){
+function createRequestSnapshotSharedView(root,entries){
+ return session(root,entries,true,requestSharedChoices);
+}
+function session(root,entries,withMode,bindChoices=sharedChoices){
  let active,generation=0;
  function revoke(){
   ++generation;
@@ -71,7 +74,7 @@ function session(root,entries,withMode){
    node.textContent=label;node.value=value;return node;
   }
   const prompt=option('Выберите ящик','');
-  mail.replaceChildren(prompt,...sharedChoices(nextEntries).map((choice,i)=>{
+  mail.replaceChildren(prompt,...bindChoices(nextEntries).map((choice,i)=>{
    choices.set(String(i),choice);return option(choice.box.label,String(i));
   }));
   mail.value='';mail.disabled=!choices.size;
@@ -91,7 +94,7 @@ function session(root,entries,withMode){
    if(!choice){mail.value='';host.replaceChildren();return;}
    const kind=mode?mode.value:'compare';
    if(kind!=='single'&&kind!=='compare'){host.replaceChildren();return;}
-   const fresh=kind==='single'?mountSharedBox(host,choice.box):mount(host,choice.create());
+   const fresh=kind==='single'?mountSharedBox(host,choice.box,choice.createWorkspace):mount(host,choice.create());
    if(turn!==generation||frame!==revision)return fresh.revoke();
    screen=fresh;host.replaceChildren(...screen.nodes);
   }
@@ -263,4 +266,4 @@ function mount(root,model){
  const nodes=[load,...fields,compare,status,a,b,common,previous,next,...filters,daily,...intervalFields,result];
  return {nodes,render,revoke};
 }
-module.exports={createSharedComparisonScreen,createSharedComparisonSession,createSharedView};
+module.exports={createSharedComparisonScreen,createSharedComparisonSession,createSharedView,createRequestSnapshotSharedView};

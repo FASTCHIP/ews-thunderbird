@@ -526,6 +526,7 @@ test('Кнопка → Experiment → контроллер → SOAP: тольк�
     else assert.equal(e.pSubjectDiff.textContent,'Не удалось сверить тему. Откройте событие заново.');
    }
   }finally{b.rows[0].ck=itemVersion='v';}
+  e.pNewSubject.value='Проверено';e.pNewSubject.oninput();assert.equal(e.pSubjectDiff.textContent,'');
  });
  await t.test('Внутренняя проверка темы: обычная карточка → строгие SOAP-чтения, без выдачи права',async()=>{
   assert.equal('personalSubjectCheck' in reader,false);

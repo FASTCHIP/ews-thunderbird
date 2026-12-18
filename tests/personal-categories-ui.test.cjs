@@ -65,9 +65,16 @@ test('Проверяем весь ответ и не выводим постор
 });
 test('Старые ответы и кнопки после правки, смены карточки или TB163+',async()=>{
  for(const action of ['edit','open','block']){
-  let resolve;const pending=new Promise(r=>{resolve=r;});const {e,change,button,text,open,warning,calls}=await page({},()=>pending);
+  let resolve;const pending=new Promise(r=>{resolve=r;});const {e,change,button,text,warning,calls}=await page({},()=>pending);
   change(after.join('\n'));const old=button.onclick,run=old();if(action==='edit'){change('Другое');change(after.join('\n'));}
-  if(action==='open')await open('two');if(action==='block'){warning('TB163+');assert.ok(e.pCategoriesDraft.hidden);warning('');}
+  if(action==='open'){
+   e.pCandidate.value='two';e.pCandidate.onchange();assert.equal(e.pCandidate.value,'one');
+   const prompt=e.pBrowse.children.flatMap(n=>n.children);
+   assert.equal(prompt.find(n=>n.id==='pDescriptionWarning')?.textContent,'Несохранённые изменения категорий будут потеряны. Изменить выбор записи?');
+   await prompt.find(n=>n.id==='pDescriptionDrop').onclick();assert.equal(e.pCandidate.value,'two');
+   await e.pOpen.onclick();assert.equal(e.pDetail.hidden,false);assert.equal(e.pEditCategories.value,before.join('\n'));
+  }
+  if(action==='block'){warning('TB163+');assert.ok(e.pCategoriesDraft.hidden);warning('');}
   resolve(ok);await run;assert.equal(text(),'');if(action!=='edit')await old();assert.equal(calls.length,1);
  }
 });

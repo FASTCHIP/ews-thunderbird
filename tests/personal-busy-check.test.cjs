@@ -79,7 +79,9 @@ for(const direct of [false,true])test(`Контракт, запрет TB163+ и 
   const reader=new ctx.ewsReader(),api=reader.getAPI({}).ewsReader,call=reader.meetCall.bind(reader);
   const f=JSON.parse(readFileSync('xpi/schema.json','utf8')).find(x=>x.namespace==='ewsReader').functions;
   for(const keys of [Object.keys(api),f.map(x=>x.name)]){
-    a.equal(keys[keys.indexOf('personalEditPending')+1],name);a.deepEqual(keys.filter(k=>k.startsWith('personalBusy')),[name,'personalBusyStage','personalBusyConfirm','personalBusyDiscard','personalBusyReconcile']);
+    const i=keys.indexOf('personalEditPending');a.ok(i>=0);
+    a.deepEqual(keys.slice(i,i+3),['personalEditPending','personalItemPending',name]);
+    a.deepEqual(keys.filter(k=>k.startsWith('personalBusy')),[name,'personalBusyStage','personalBusyConfirm','personalBusyDiscard','personalBusyReconcile']);
   }
   a.deepEqual(f.find(x=>x.name===name),{name,type:'function',async:true,parameters:'key id expectedBusy newBusy revision'.split(' ').map(name=>({name,type:'string'}))});
   a.equal(api[name].length,5);

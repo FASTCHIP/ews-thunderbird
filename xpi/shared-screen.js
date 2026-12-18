@@ -234,8 +234,8 @@ function mount(root,mailboxes,period,fixed,createWorkspace=createSharedWorkspace
  render();
  return {render,retire,nodes:[...fields,load,calendars,status,list,actions,selection,daily,filter]};
 }
-function mountSharedBox(root,box){
- const {render,retire,nodes}=mount(root,[],undefined,box);
+function mountSharedBox(root,box,createWorkspace){
+ const {render,retire,nodes}=mount(root,[],undefined,box,createWorkspace);
  return {render,revoke:retire,nodes};
 }
 module.exports={createSharedScreen,createRequestSnapshotScreen,mountSharedBox,busyByDay};

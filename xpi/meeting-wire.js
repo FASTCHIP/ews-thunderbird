@@ -321,9 +321,12 @@ var MeetingWire = (() => {
     return masterUpdate(esc(id),esc(ck),'SendToNone',personalDetailFields(newSubject,newLocation));
   }
   function personalDetailFields(newSubject,newLocation){
+    checkPersonalDetails(newSubject,newLocation);
+    return masterFieldUpdates({subject:newSubject,location:newLocation});
+  }
+  function checkPersonalDetails(newSubject,newLocation){
     if(!newSubject||[newSubject,newLocation].some(v=>typeof v!=='string'||v.length>255||v!==v.trim()||
       /[\p{Cc}\p{Bidi_Control}\p{Cs}\u2028\u2029\ufffe\uffff]/u.test(v)))bad('InvalidDraft');
-    return masterFieldUpdates({subject:newSubject,location:newLocation});
   }
   function personalBusyUpdate(id,ck,newBusy){
     if(arguments.length!==3)bad('InvalidDraft');
@@ -385,6 +388,17 @@ var MeetingWire = (() => {
     if(arguments.length!==8)bad('InvalidDraft');
     if(!syncToken(id,4096)||!syncToken(ck,4096))bad('InvalidId');
     return masterUpdate(esc(id),esc(ck),'SendToNone',personalDetailFields(newSubject,newLocation)+
+      personalTimeFields(oldStart,oldEnd,newStart,newEnd));
+  }
+  function personalSchedulePairUpdate(id,ck,oldSubject,oldLocation,newSubject,newLocation,oldStart,oldEnd,newStart,newEnd){
+    if(arguments.length!==10)bad('InvalidDraft');
+    if(!syncToken(id,4096)||!syncToken(ck,4096))bad('InvalidId');
+    checkPersonalDetails(oldSubject,oldLocation);
+    checkPersonalDetails(newSubject,newLocation);
+    const subjectChanged=oldSubject!==newSubject,locationChanged=oldLocation!==newLocation;
+    if(subjectChanged===locationChanged)bad('InvalidDraft');
+    const change=subjectChanged?{subject:newSubject}:{location:newLocation};
+    return masterUpdate(esc(id),esc(ck),'SendToNone',masterFieldUpdates(change)+
       personalTimeFields(oldStart,oldEnd,newStart,newEnd));
   }
   function personalDaysUpdate(id,ck,zoneId,oldFirst,oldEnd,newFirst,newEnd){
@@ -1045,5 +1059,5 @@ var MeetingWire = (() => {
   function cancelOccurrenceAck(parser,xml,expected){const msg=deleteMessage(parser,xml),items=kids(msg,m,'Items');
     const els=items.length===1?items[0].children:[],it=els.length===1?els[0]:null;
     return occurrenceProof(it?.namespaceURI===t&&['CalendarItem','ItemId'].includes(it.localName)?it:null,expected);}
-  return {draft,personalDraft,proposal,comment,create,personal,reply,response,folderRequest,parseFolder,detailsRequest,details,invitationDays,attachments,attachmentRequest,parseAttachment,attachmentWrites,parseWrite,personalSubjectUpdate,personalSubjectAck,personalLocationUpdate,personalDetailsUpdate,personalBusyUpdate,personalSensitivityUpdate,personalCategoriesUpdate,personalReminderUpdate,personalTimeUpdate,personalScheduleUpdate,personalDaysUpdate,personalReadRequest,personalRead,personalModifyFolderRequest,personalModifyFolder,personalModifyRequest,personalModifyRead,personalDescriptionRequest,personalDescriptionRead,personalDeleteFolder,personalDeleteRead,personalDeleteRequest,personalDeleteAck,personalDeleteMissing,personalCheckRequest,personalCheck,getAttachmentRequest,personalAttachmentContent,seriesRequest,series,masterFields,masterChange,masterRosterChange,scope,occurrenceId,occurrenceReadRequest,occurrenceChange,cancelOccurrence,occurrence,occurrenceAck,occurrenceRead,deleteAck,cancelOccurrenceAck,find,found,syncRequest,parseSync,messageId,address};
+  return {draft,personalDraft,proposal,comment,create,personal,reply,response,folderRequest,parseFolder,detailsRequest,details,invitationDays,attachments,attachmentRequest,parseAttachment,attachmentWrites,parseWrite,personalSubjectUpdate,personalSubjectAck,personalLocationUpdate,personalDetailsUpdate,personalBusyUpdate,personalSensitivityUpdate,personalCategoriesUpdate,personalReminderUpdate,personalTimeUpdate,personalScheduleUpdate,personalSchedulePairUpdate,personalDaysUpdate,personalReadRequest,personalRead,personalModifyFolderRequest,personalModifyFolder,personalModifyRequest,personalModifyRead,personalDescriptionRequest,personalDescriptionRead,personalDeleteFolder,personalDeleteRead,personalDeleteRequest,personalDeleteAck,personalDeleteMissing,personalCheckRequest,personalCheck,getAttachmentRequest,personalAttachmentContent,seriesRequest,series,masterFields,masterChange,masterRosterChange,scope,occurrenceId,occurrenceReadRequest,occurrenceChange,cancelOccurrence,occurrence,occurrenceAck,occurrenceRead,deleteAck,cancelOccurrenceAck,find,found,syncRequest,parseSync,messageId,address};
 })();

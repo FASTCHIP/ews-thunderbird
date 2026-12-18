@@ -828,6 +828,21 @@
         ]
       },
       {
+        "name": "personalItemPending",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
         "name": "personalBusyCheck",
         "type": "function",
         "async": true,
@@ -1419,6 +1434,153 @@
         ]
       },
       {
+        "name": "personalSchedulePairCheck",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "newStart",
+            "type": "string"
+          },
+          {
+            "name": "newEnd",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSchedulePairStage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "expectedSubject",
+            "type": "string"
+          },
+          {
+            "name": "expectedLocation",
+            "type": "string"
+          },
+          {
+            "name": "expectedStart",
+            "type": "string"
+          },
+          {
+            "name": "expectedEnd",
+            "type": "string"
+          },
+          {
+            "name": "zoneId",
+            "type": "string"
+          },
+          {
+            "name": "newSubject",
+            "type": "string"
+          },
+          {
+            "name": "newLocation",
+            "type": "string"
+          },
+          {
+            "name": "newStart",
+            "type": "string"
+          },
+          {
+            "name": "newEnd",
+            "type": "string"
+          },
+          {
+            "name": "revision",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSchedulePairConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSchedulePairDiscard",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalSchedulePairReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      },
+      {
         "name": "personalScheduleStage",
         "type": "function",
         "async": true,
@@ -1474,12 +1636,38 @@
         ]
       },
       {
+        "name": "personalScheduleConfirm",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
         "name": "personalScheduleDiscard",
         "type": "function",
         "async": true,
         "parameters": [
           {
             "name": "token",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "personalScheduleReconcile",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "key",
+            "type": "string"
+          },
+          {
+            "name": "id",
             "type": "string"
           }
         ]

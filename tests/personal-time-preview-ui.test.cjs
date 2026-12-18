@@ -72,10 +72,41 @@ test('Только точный ответ; пропуск и повтор ча�
   p.edit(start,start.slice(0,11)+'04:00');await p.check();assert.match(p.text(),/Не удалось/);assert.doesNotMatch(p.text(),/После:|DST/);
  }
 });
+function localButton(e,id){return e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).find(n=>n.id===id);}
+async function question(e,source){
+ const tab=source==='tabNew';
+ if(source==='pCandidate')await e.pCandidate.onchange();else await e[source].onclick();
+ if(tab)assert.equal(e.switchNotice.hidden,false);
+ const stay=tab?e.switchStay:localButton(e,'pDescriptionStay'),drop=tab?e.switchConfirm:localButton(e,'pDescriptionDrop');
+ assert.ok(stay&&!stay.disabled&&!stay.hidden,source);assert.ok(drop&&!drop.disabled&&!drop.hidden,source);
+ assert.equal(e.pDetail.hidden,false);return {stay,drop};
+}
+for(const source of ['pList','tabNew']){
+ test(`${source}: очистка одной границы требует согласия`,async()=>{
+  const {e,calls}=await page(),start=e.pNewStart.value;
+  e.pNewEnd.value='';e.pNewEnd.oninput();const {stay}=await question(e,source);await stay.onclick();
+  assert.equal(e.pDetail.hidden,false);assert.equal(e.pNewStart.value,start);assert.equal(e.pNewEnd.value,'');assert.deepEqual(calls,[]);
+ });
+ test(`${source}: подмена одной границы без события отменяет прежнее согласие`,async()=>{
+  const {e,calls}=await page();e.pNewStart.value='2030-01-02T18:30';
+  const {drop}=await question(e,source);e.pNewEnd.value='2030-01-03T19:45';await drop.onclick();
+  assert.equal(e.pDetail.hidden,false);assert.equal(e.pNewStart.value,'2030-01-02T18:30');assert.equal(e.pNewEnd.value,'2030-01-03T19:45');
+  const next=await question(e,source);await next.drop.onclick();assert.equal(e.pDetail.hidden,true);assert.deepEqual(calls,[]);
+ });
+ test(`${source}: возврат исходных границ не вызывает вопроса`,async()=>{
+  const {e,edit,calls}=await page(),start=e.pNewStart.value,end=e.pNewEnd.value;
+  edit();edit(start,end);await e[source].onclick();
+  assert.equal(localButton(e,'pDescriptionDrop'),undefined);assert.equal(e.switchNotice.hidden,true);
+  assert.equal(e.pDetail.hidden,true);assert.equal(e.personalForm.hidden,source==='tabNew');assert.deepEqual(calls,[]);
+ });
+}
 test('Правка, выбор, обновление и уход гасят позднюю сверку',async()=>{
- for(const reset of [e=>e.pNewStart.oninput(),e=>e.pCandidate.onchange(),e=>e.pList.onclick(),e=>e.tabNew.onclick()]){
+ for(const source of ['pNewStart','pCandidate','pList','tabNew']){
   let finish,n=0;const p=await page({},{personalTimePreview(){n++;return new Promise(r=>{finish=r;});}});
-  p.edit();const request=p.check();await p.check();assert.equal(n,1);await reset(p.e);finish(result);await request;
+  p.edit();const request=p.check();await p.check();assert.equal(n,1);
+  if(source==='pNewStart')p.e.pNewStart.oninput();
+  else{const {drop}=await question(p.e,source);await drop.onclick();assert.equal(p.e.pDetail.hidden,true);}
+  finish(result);await request;
   assert.equal(p.text(),'');if(p.e.pDetail.hidden){assert.equal(p.e.pTimeDraft.hidden,true);assert.equal(p.e.pNewStart.value,'');assert.equal(p.e.pNewEnd.value,'');assert.equal(p.e.pTimeHint.textContent,'');}
  }
 });

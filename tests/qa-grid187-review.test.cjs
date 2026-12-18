@@ -181,7 +181,7 @@ test('api.js соответствует обоим байтовым снимка
   assert.equal(sha(apiSource.slice(first,last)),'4364e429180755db056c4f8b8dc3d08844786559d00ef1e3491d2808488819f0','Карта grid186');
   const rest=substitute(substitute(apiSource,mapStart,'const msg={'),
     "ProposeAllDay:'Для встречи на весь день предложить другое время нельзя. Отправьте ответ без предложения.',",'');
-  assert.equal(sha(rest),'b5c97a01df7d017efe0e49095d24679f60855771bf31f4e92f9590d07e9f0f8c','Остаток API с изменением темы, места и времени, сверкой дат и проверкой, предпросмотром, подтверждением и сверкой удаления');
+  assert.equal(sha(rest),'4b6760cf74aca36fd80ef29b58d3e332c85bed33d268946d60229fba2f1c1116','Остаток API с изменением темы, места и времени, сверкой дат и проверкой, предпросмотром, подтверждением и сверкой удаления');
 });
 
 class ExtensionError extends Error{}

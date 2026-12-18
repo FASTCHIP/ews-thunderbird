@@ -36,9 +36,26 @@ test('Отдельное сравнение внутри просмотра',()=
 test('Только по клику, независимо от редактора темы и создания',async()=>{
  const p=await page();assert.equal(p.e.pLocationDraft.hidden,false);assert.equal(p.e.pNewLocation.value,before);
  p.input(' '+after+' ');assert.deepEqual(p.calls,[]);await p.check();
- assert.deepEqual(p.calls,[['a','one',before,after,revision]]);assert.match(p.text(),/Зал.*<Офис>.*Изменения НЕ сохранены/);
+ assert.deepEqual(p.calls,[['a','one',before,after,revision]]);assert.equal(p.text(),'До: «Зал» → После: «<Офис>». Изменения НЕ сохранены.');
  p.clear(true);assert.equal(p.text(),'');await p.check();assert.deepEqual(p.calls[1],['a','one',before,'',revision]);
- assert.match(p.text(),/Зал.*очистить.*Изменения НЕ сохранены/);assert.equal(p.e.pLocation.value,'Черновик');
+ assert.equal(p.text(),'До: «Зал» → После: очистить. Изменения НЕ сохранены.');assert.equal(p.e.pLocation.value,'Черновик');
+});
+test('Сверка отличает место «очистить» от очистки без подготовки и записи',async()=>{
+ const writes=[],texts=[];
+ const p=await page({},{personalLocationStage(...args){writes.push(['stage',...args]);},
+  personalLocationConfirm(...args){writes.push(['confirm',...args]);},personalLocationDiscard(...args){writes.push(['discard',...args]);}});
+ p.input('очистить');
+ for(const clear of [false,true]){
+  p.clear(clear);assert.equal(p.e.pNewLocation.value,'очистить');assert.equal(p.text(),'');
+  await p.check();texts.push(p.text());assert.deepEqual(writes,[]);
+ }
+ assert.deepEqual(p.calls,[['a','one',before,'очистить',revision],['a','one',before,'',revision]]);
+ assert.deepEqual(texts,['До: «Зал» → После: «очистить». Изменения НЕ сохранены.','До: «Зал» → После: очистить. Изменения НЕ сохранены.']);
+});
+test('Сверка без исходного места',async()=>{
+ const p=await page({location:''});p.input('Офис');await p.check();
+ assert.deepEqual(p.calls,[['a','one','','Офис',revision]]);
+ assert.equal(p.text(),'До: не указано → После: «Офис». Изменения НЕ сохранены.');
 });
 test('Нет метода или корректной ревизии — нет сравнения',async()=>{
  for(const p of [await page({revision:undefined}),await page({revision:'x'}),await page({location:undefined}),await page({},{personalLocationPreview:null})]){
@@ -73,6 +90,11 @@ test('Обзор темы остаётся прежним; Confirm сразу у
  const {e}=p,click=label=>e.pSubjectActions.children.find(b=>b.textContent===label).onclick();
  e.pNewSubject.value='Другая';e.pNewSubject.oninput();await click('Подготовить сохранение');
  const review=e.pSubjectDiff.textContent;p.input(after);const request=p.check();assert.equal(e.pSubjectDiff.textContent,review);
- const saving=click('Сохранить');assert.equal(e.pLocationDraft.hidden,true);resolve(view);await request;assert.equal(p.text(),'');
+ await click('Сохранить');assert.deepEqual(log,['stage']);assert.equal(e.pLocationDraft.hidden,false);
+ assert.equal(e.pNewLocation.value,after);assert.equal(e.pSubjectDiff.textContent,review);
+ const question=e.pBrowse.children.filter(n=>!n.hidden).flatMap(n=>n.children).filter(n=>!n.hidden);
+ assert.equal(question.find(n=>n.id==='pPartialWarning').textContent,'Несохранённые изменения места будут потеряны. Сохранить только тему?');
+ const accept=question.find(n=>n.id==='pPartialSave');assert.equal(accept.textContent,'Сохранить только тему');assert.ok(!accept.disabled);
+ const saving=accept.onclick();assert.deepEqual(log,['stage','confirm']);assert.equal(e.pLocationDraft.hidden,true);resolve(view);await request;assert.equal(p.text(),'');
  finish(null);await saving;assert.deepEqual(log,['stage','confirm']);
 });

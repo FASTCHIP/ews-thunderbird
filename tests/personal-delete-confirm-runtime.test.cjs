@@ -40,6 +40,7 @@ function boot(s,cached=true){
       deleted.set('moved',{...item,id:'moved',ck:'m1'});
     }
     s.effects++;
+    s.afterMove?.();
     if(s.mode==='после эффекта')throw Error('Нет ответа');
     return response(op);
   }};
@@ -50,6 +51,7 @@ function boot(s,cached=true){
     }})}};
   }
   const IOUtils={exists:async()=>true,stat:async()=>({size:s.bytes.length}),async readJSON(){
+    s.journalReads=(s.journalReads??0)+1;
     if(s.waitFor==='journal')await s.pause();
     return JSON.parse(s.bytes);
   },async write(path,data){
@@ -114,7 +116,7 @@ function boot(s,cached=true){
   reader.meet=meet;const api=reader.getAPI({}).ewsReader;
   assert.equal(typeof api.personalDeleteConfirm,'function');assert.equal(api.personalDeleteConfirm.length,1);
   for(const name of ['personalDeleteTake','personalDeleteReserve','personalDeleteRequest'])assert.equal(api[name],undefined);
-  return {api,meet,appinfo,post:{url,method:'POST',action:`"${Ews.m}/DeleteItem"`,xml:Ews.wrap(body),journal:pending},inspect:()=>api.personalInspect(key,id),
+  return {api,meet,appinfo,rows:b.rows,post:{url,method:'POST',action:`"${Ews.m}/DeleteItem"`,xml:Ews.wrap(body),journal:pending},inspect:()=>api.personalInspect(key,id),
     stage:v=>meet.personalDeleteStage(key,id,v.revision),edit:v=>meet.personalSubjectStage(key,id,subject,'Итоги',v.revision),
     confirm:token=>meet.personalDeleteConfirm(token),fault:code=>err=>err instanceof Ews.Fault&&err.code===code};
 }
@@ -317,7 +319,11 @@ async function testPage(api,calls,recover){
   for(const name of ['personalDeletePending','personalDeleteReconcile','personalDeleteStage','personalDeleteConfirm','personalDeleteDiscard']){
     assert.equal(typeof api[name],'function');
     browser.ewsReader[name]=async(...args)=>{
-      calls.push([name,...args]);const result=await api[name](...args);
+      calls.push([name,...args]);let result;
+      try{result=await api[name](...args);}catch(err){
+        if(name==='personalDeleteConfirm')e.confirmError=err;
+        throw err;
+      }
       if(recover)assert.deepEqual(structuredClone(result),name==='personalDeletePending'?{owner,items:[{id,at:now}]}:{owner,state:recover,verified:false});
       if(name==='personalDeleteStage')e.staged=structuredClone(result);
       return result;
@@ -329,7 +335,7 @@ async function testPage(api,calls,recover){
   for(const [markup,tag,name] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g))
     e[name]={...element(tag),hidden:/\bhidden\b/.test(markup),disabled:/\bdisabled\b/.test(markup)};
   e.pAttachments.querySelector=()=>element('button');
-  const document={getElementById:name=>e[name],createElement:element,querySelectorAll:q=>Object.values(e)
+  const document=e.document={hidden:false,getElementById:name=>e[name],createElement:element,querySelectorAll:q=>Object.values(e)
     .filter(x=>q==='button'?x.tag==='button':/^(select|textarea|input)$/.test(x.tag)&&x!==e.owner)};
   const ui={bind(){},clearResults(){},reset(){}};
   await vm.runInNewContext(read('meetings'),{document,location:{hash:''},browser,PlannerUI:ui,OrganizerUI:ui,RosterUI:ui});
@@ -354,12 +360,338 @@ async function recoveryPage(api,fresh,state,expected){
   assert.equal(e.pPendingStatus.textContent,'');assert.deepEqual(fresh.trace,strict);
 }
 
+for(const mode of ['неизвестный personalOp','нет personalOp','посторонний ключ'])
+test(`Общие списки восстановления без карточки: ${mode}`,async()=>{
+  const clean=mode==='посторонний ключ',entry={...pending[alias(id)],personalOp:'unknown'};
+  if(mode==='нет personalOp')delete entry.personalOp;
+  const moved={...pending[alias(id)],item:'move',at:now-60000};
+  const journal={...neighbor,[alias(moved.item)]:moved,[clean?hash('unrelated'):alias(id)]:entry};
+  const s={now,journal,trace:[],fetches:[],calls:[],writes:[],effects:0};
+  const {api,meet,rows}=boot(s,false),bytes=Buffer.from(s.bytes),requests=[],results=[],observed={...api};
+  const {readJournal,uuid}=meet.h;
+  let reads=0,tokens=0;
+  meet.h.readJournal=box=>{reads++;return readJournal(box);};
+  meet.h.uuid=()=>{tokens++;return uuid();};
+  for(const [name,fn] of Object.entries(api))if(typeof fn==='function')observed[name]=async(...args)=>{
+    requests.push([name,...args]);
+    const result=await api[name](...args);
+    if(name.endsWith('Pending'))results.push(structuredClone(result));
+    return result;
+  };
+  const e=await testPage(observed,[]),expected=[['inspect']];
+  function verify(count){
+    assert.deepEqual(requests,expected);assert.equal(reads,count);assert.equal(tokens,0);
+    assert.deepEqual(rows,[]);assert.deepEqual(s.trace,[]);assert.deepEqual(s.calls,[]);
+    assert.deepEqual(s.fetches,[]);assert.deepEqual(s.writes,[]);assert.equal(s.effects,0);
+    assert.deepEqual(s.bytes,bytes);assert.deepEqual(s.journal,JSON.parse(bytes).entries);
+  }
+  verify(0);
+  const prefixes=['pEditPending','pPending'];
+  assert.equal(e.pEditRecovery.hidden,false);assert.equal(e.pRecovery.hidden,false);
+  for(const [i,prefix] of prefixes.entries()){
+    const list=e[prefix+'List'];
+    assert.equal(list.disabled,false);assert.equal(e[prefix+'Check'].disabled,true);
+    assert.deepEqual(e[prefix+'Choice'].children,[]);
+    await list.onclick();expected.push([i?'personalDeletePending':'personalEditPending',key]);verify(i+1);
+  }
+  for(const prefix of prefixes)await e[prefix+'Check'].onclick();
+  verify(2);
+  const date=at=>new Date(at).toLocaleString('ru-RU');
+  const options=label=>clean?[['','Выберите попытку'],['1',label]]:[];
+  const failure='Не удалось получить список.';
+  assert.deepEqual(prefixes.map(prefix=>{
+    const choice=e[prefix+'Choice'];
+    return {status:e[prefix+'Status'].textContent,options:choice.children.map(n=>[n.value,n.textContent]),
+      disabled:choice.disabled,check:e[prefix+'Check'].disabled};
+  }),[
+    {status:(clean?'Неподтверждённых изменений: 1.':failure)+' Изменение не подтверждено. Повторной записи не было.',
+      options:options(`1. Тема — ${date(now)}`),disabled:!clean,check:true},
+    {status:(clean?'Неподтверждённых перемещений: 1.':failure)+' Перенос не подтверждён. Перенос не повторялся.',
+      options:options(`1. ${date(moved.at)}`),disabled:!clean,check:true}
+  ]);
+  assert.deepEqual(results,clean?[{owner,items:[{id:'other',at:now,field:'subject'}]},
+    {owner,items:[{id:moved.item,at:moved.at}]}]:[]);
+});
+
+const journalLabel='Проверить журнал этого события',checkLabel='Сверить это событие без повтора';
+const instruction=mode=>(mode==='ACK'?'Запрос принят.':'Результат запроса неизвестен.')+
+  ` Перенос не подтверждён. Не повторяйте запрос. Нажмите «${journalLabel}».`;
+
+// В общем списке после отказа единственный выбор вёл к сверке other вместо one.
+for(const mode of ['нет Delete','отзыв','отзыв при save','ACK','до эффекта','после эффекта','TB163 после Stage'])
+for(const hidden of mode==='ACK'?[false,true]:[false])
+for(const variant of mode==='ACK'?['','future-edit у other','неверный item после ACK']:
+  mode==='отзыв'?['','резерв другой карточки для того же ID']:[''])
+test(`Адресная сверка: ${mode}${hidden?', Confirm в скрытой вкладке':''}${variant?', '+variant:''}`,async()=>{
+  const initial={id,ck:'v',subject,organizer:owner},other={...initial,id:'other',ck:'old'};
+  const server={calendar:new Map([[id,{...initial}],['other',{...other}]]),deleted:new Map()};
+  const adjacent={[alias('other')]:{...pending[alias(id)],item:'other',ck:'old',at:now}};
+  if(variant==='future-edit у other')adjacent[alias('other')].personalOp='future-edit';
+  const s={now,server,mode,journal:structuredClone(adjacent),trace:[],fetches:[],calls:[],writes:[],effects:0};
+  const {api,meet,post,appinfo}=boot(s),calls=[],before=Buffer.from(s.bytes);
+  const observed={...api},requests=[],results=[];
+  const corrupt=variant==='неверный item после ACK';
+  let rejected=false;
+  for(const [name,fn] of Object.entries(api))if(typeof fn==='function')observed[name]=async(...args)=>{
+    requests.push([name,...args]);
+    if(name==='personalItemPending')calls.push([name,...args]);
+    try{
+      const value=await api[name](...args);
+      if(name==='personalItemPending'||name==='personalDeleteReconcile')results.push(structuredClone(value));
+      return value;
+    }catch(err){if(name==='personalItemPending')rejected=err;throw err;}
+  };
+  const e=await testPage(observed,calls);
+  requests.length=0;
+  await e.pList.onclick();e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();
+  const button=pattern=>e.pBrowse.children.find(n=>n.tag==='button'&&n.type==='button'&&!n.hidden&&pattern.test(n.textContent));
+  const controls=label=>e.pBrowse.children.filter(n=>!n.hidden&&n.textContent===label);
+  function handler(label){
+    const nodes=controls(label);assert.equal(nodes.length,1,label);
+    const [node]=nodes;assert.equal(node.tag,'button');assert.equal(node.type,'button');
+    assert.equal(node.disabled,false);assert.equal(typeof node.onclick,'function');return node.onclick;
+  }
+  await button(/^Предпросмотр перемещения/).onclick();
+  const confirm=handler('Переместить в «Удалённые»'),[stage]=calls;
+  assert.deepEqual(stage.slice(0,3),['personalDeleteStage',key,id]);assert.equal(stage.length,4);
+  assert.match(stage[3],/^[a-f0-9]{64}$/);
+  const expected=[['personalList',key,true],['personalInspect',key,id],stage];
+  assert.deepEqual(requests,expected);assert.deepEqual(s.bytes,before);
+  assert.deepEqual(controls(journalLabel),[]);assert.deepEqual(controls(checkLabel),[]);
+  const prepared=[...reads,...strict],opening=s.calls.slice(),rights=opening.slice(3);
+  assert.deepEqual(s.fetches,prepared);assert.equal(opening.length,6);
+  const saving=mode==='отзыв при save',beta=mode==='TB163 после Stage';
+  const sent=['ACK','до эффекта','после эффекта'].includes(mode),reserved=saving||sent;
+  const moved=sent&&mode!=='до эффекта',gate=saving&&pauseAt(s,'save');
+  if(beta)appinfo.version='163.0';
+  if(mode==='нет Delete')s.deny='selectedDelete';
+  const another=variant==='резерв другой карточки для того же ID',matched=reserved||another;
+  const entries=matched?{...adjacent,[alias(id)]:pending[alias(id)]}:adjacent;
+  let bytes=before;
+  if(mode==='отзыв')assert.equal(meet.revokePreviews(key),1);
+  if(another){
+    bytes=Buffer.from(JSON.stringify({...JSON.parse(before),entries}));
+    s.bytes=Buffer.from(bytes);s.journal=structuredClone(entries);
+  }
+  if(hidden)s.afterMove=()=>{e.document.hidden=true;};
+  const running=Promise.all([confirm(),confirm()]);
+  if(gate){
+    await gate.entered;assert.deepEqual(s.bytes,before);assert.deepEqual(s.writes,[]);
+    meet.revokePreviews(key);gate.resume();
+  }
+  await running;
+  assert.equal(e.document.hidden,hidden);e.document.hidden=false;
+  if(!hidden)await confirm();
+  expected.push(['personalDeleteConfirm',e.staged.token]);
+  // getAPI не передаёт внутренний код InvalidResponse странице.
+  if(mode==='нет Delete')assert.equal(e.confirmError.message,'Не удалось выполнить операцию EWS: неизвестная ошибка');
+  else if(mode==='ACK')assert.equal(e.confirmError,undefined);
+  else assert.equal(e.confirmError.code,beta?'BETA_READONLY':sent?'Uncertain':'PreviewExpired');
+  assert.equal(e.writeWarning.textContent,'');
+  if(reserved)bytes=Buffer.from(s.bytes);
+  const checks=reserved?strict:mode==='нет Delete'?strict.slice(0,2):[];
+  const prefix=[...prepared,...checks],write=sent?['DeleteItem']:[];
+  function verify(reconciled=false){
+    assert.deepEqual(requests,expected);assert.deepEqual(calls,expected.slice(2));
+    assert.deepEqual(s.fetches,[...prefix,...write,...(reconciled?strict:[])]);
+    assert.deepEqual(s.trace,[...prefix,...(reserved?['save']:[]),...write,...(reconciled?strict:[])]);
+    assert.deepEqual(s.calls,[...opening,...rights.slice(0,checks.length),...(reconciled?rights:[])]);
+    assert.deepEqual(s.writes,sent?[{...post,journal:entries}]:[]);
+    const journal=JSON.parse(bytes).entries;
+    assert.deepEqual(s.journal,journal);assert.deepEqual(JSON.parse(s.bytes).entries,journal);assert.deepEqual(s.bytes,bytes);
+    assert.equal(s.effects,moved?1:0);
+    assert.deepEqual(server.calendar,new Map([['other',other],...(moved?[]:[[id,initial]])]));
+    assert.deepEqual(server.deleted,new Map(moved?[['moved',{...initial,id:'moved',ck:'m1'}]]:[]));
+    assert.equal(e.pSubject.value,'Оставить черновик');assert.deepEqual(controls('Переместить в «Удалённые»'),[]);
+  }
+  assert.deepEqual(JSON.parse(bytes).entries,entries);
+  verify();assert.deepEqual(results,[]);assert.deepEqual(controls(checkLabel),[]);
+  const message=e.pBrowseStatus.textContent;
+  const lookup=handler(journalLabel);assert.equal(message,instruction(mode));
+  if(corrupt){
+    s.journal[alias(id)].item='other';
+    s.bytes=Buffer.from(JSON.stringify({...JSON.parse(bytes),entries:s.journal}));
+    bytes=Buffer.from(s.bytes);
+  }
+  await Promise.all([lookup(),lookup()]);await lookup();await confirm();
+  const reconcile=matched&&!corrupt&&handler(checkLabel);
+  expected.push(['personalItemPending',key,id]);verify();
+  if(corrupt||beta){
+    assert.ok(rejected);assert.deepEqual(results,[]);assert.deepEqual(controls(checkLabel),[]);
+    if(beta)assert.equal(rejected.code,'BETA_READONLY');
+    else assert.equal(e.pBrowseStatus.textContent,'Сверка недоступна. Перенос не подтверждён. Не повторяйте запрос.');
+    return;
+  }
+  const result={owner,id,field:matched?'delete':null};
+  assert.deepEqual(results,[result]);
+  if(!matched){
+    assert.deepEqual(controls(checkLabel),[]);
+    assert.equal(e.pBrowseStatus.textContent,'Для этого события в журнале нет попытки перемещения. Перенос не подтверждён. Не повторяйте запрос.');
+    return;
+  }
+  assert.equal(e.pBrowseStatus.textContent,'В журнале есть попытка перемещения этого события. Она могла быть сделана в другой карточке.'+
+    ` Перенос не подтверждён. Не повторяйте запрос. Нажмите «${checkLabel}».`);
+  await Promise.all([reconcile(),reconcile()]);await reconcile();await lookup();await confirm();
+  expected.push(['personalDeleteReconcile',key,id]);verify(true);
+  assert.deepEqual(results,[result,{owner,state:moved?'source-missing':'unchanged',verified:false}]);
+  assert.equal(e.pBrowseStatus.textContent,'Сверена попытка перемещения из журнала. '+
+    `Исходное событие ${moved?'не найдено':'не изменилось'}. Перенос не подтверждён. Перенос не повторялся.`);
+});
+
+for(const [field,kind,root] of [['subject','Subject',/тем/iu],['delete','Delete',/перемещ/iu]])
+test(`Отказ personalDeleteStage после перезапуска: прежняя операция ${field}`,async()=>{
+  // При равных датах первым в обоих сценариях идёт чужой ID.
+  const deleting=field==='delete',other='aaa',item={id,ck:'v',subject,organizer:owner};
+  const adjacent={...(deleting?pending[alias(id)]:neighbor[alias('other')]),item:other,ck:'old'};
+  const old={now,...item,journal:{[alias(other)]:adjacent},mode:'до эффекта',trace:[],fetches:[],calls:[],writes:[],effects:0};
+  const previous=boot(old),view=await previous.inspect();
+  const {token}=await (deleting?previous.stage(view):previous.edit(view));
+  await assert.rejects(previous.api[`personal${kind}Confirm`](token),{code:'Uncertain'});
+  assert.deepEqual(old.fetches,[...reads,...strict,...strict,deleting?'DeleteItem':'UpdateItem']);
+  assert.deepEqual(old.trace.filter(x=>x==='save'),['save']);
+  const bytes=Buffer.from(old.bytes),entries=JSON.parse(bytes).entries;
+  assert.deepEqual(entries,{[alias(other)]:adjacent,[alias(id)]:{...pending[alias(id)],personalOp:field,
+    target:hash(deleting?'MoveToDeletedItems':'Итоги')}});
+
+  const s={now,...item,bytes:Buffer.from(bytes),trace:[],fetches:[],calls:[],writes:[],effects:0};
+  const {api,meet}=boot(s),requests=[],results=[],observed={...api};
+  let failure;
+  for(const [name,fn] of Object.entries(api))if(typeof fn==='function')observed[name]=async(...args)=>{
+    requests.push([name,...args]);
+    try{
+      const value=await api[name](...args);
+      if(/Pending$|Reconcile$/.test(name))results.push(structuredClone(value));
+      return value;
+    }catch(err){if(name==='personalDeleteStage')failure=err;throw err;}
+  };
+  const e=await testPage(observed,[]),lookup='Проверить предыдущую попытку',check='Сверить предыдущую попытку без повтора';
+  const controls=pattern=>e.pBrowse.children.filter(n=>!n.hidden&&pattern.test(n.textContent));
+  async function click(pattern){
+    const nodes=controls(pattern);assert.equal(nodes.length,1,String(pattern));
+    const [node]=nodes;assert.equal(node.tag,'button');assert.equal(node.type,'button');
+    assert.equal(node.disabled,false);await node.onclick();
+  }
+  requests.length=0;
+  await e.pList.onclick();e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();
+  assert.deepEqual(s.fetches,reads);assert.equal(s.calls.length,3);
+  await click(/^Предпросмотр перемещения/);
+  const expected=[['personalList',key,true],['personalInspect',key,id],['personalDeleteStage',key,id,view.revision]];
+  function verify(reconciled=false){
+    assert.deepEqual(requests,expected);
+    const trace=reconciled?[...reads,...strict]:reads;
+    assert.deepEqual(s.fetches,trace);assert.deepEqual(s.trace,trace);
+    assert.deepEqual(s.calls,old.calls.slice(0,trace.length));
+    assert.deepEqual(s.bytes,bytes);assert.deepEqual(s.writes,[]);assert.equal(s.effects,0);
+    assert.equal(meet.personalEdits.size,0);assert.equal(meet.personalEditSeq,0n);assert.equal(e.staged,undefined);
+    assert.deepEqual(controls(/^Переместить в «Удалённые»$/),[]);
+    assert.equal(e.pSubject.value,'Оставить черновик');
+  }
+  verify();assert.equal(failure?.code,'Uncertain');assert.deepEqual(results,[]);
+  assert.match(e.pBrowseStatus.textContent,/Новая операция не отправлена\./);
+  assert.deepEqual(controls(new RegExp(`^${check}$`)),[]);
+  const beforeLookup=s.journalReads??0;
+  await click(new RegExp(`^${lookup}$`));
+  expected.push(['personalItemPending',key,id]);verify();
+  assert.equal(s.journalReads,beforeLookup+1);
+  const found={owner,id,field};
+  assert.deepEqual(results,[found]);assert.match(e.pBrowseStatus.textContent,root);
+  await click(new RegExp(`^${check}$`));
+  expected.push([`personal${kind}Reconcile`,key,id]);verify(true);
+  assert.deepEqual(results,[found,{owner,state:'unchanged',verified:false}]);
+  assert.match(e.pBrowseStatus.textContent,/не подтвержд/iu);
+  assert.doesNotMatch(e.pBrowseStatus.textContent,/успешн|(?<!не )подтвержд[её]н/iu);
+});
+
+for(const field of ['delete','subject',null])
+for(const background of field?[false,true]:[false])
+test(`Прямой поиск: ${field||'только чужой ID'}${background?', отказ Stage в фоне и возврат':''}`,async()=>{
+  const other='aaa',item={id,ck:'v',subject,organizer:owner},editing=field==='subject';
+  const adjacent={...(editing?neighbor[alias('other')]:pending[alias(id)]),item:other,ck:'old'};
+  const state=()=>({now,...item,trace:[],fetches:[],calls:[],writes:[],effects:0});
+  const old={...state(),journal:{[alias(other)]:adjacent},mode:'до эффекта'};
+  const previous=boot(old),view=await previous.inspect();
+  if(field){
+    const {token}=await (editing?previous.edit(view):previous.stage(view));
+    await assert.rejects(previous.api[editing?'personalSubjectConfirm':'personalDeleteConfirm'](token),{code:'Uncertain'});
+    const prepared=[...reads,...strict,...strict];
+    assert.deepEqual(old.fetches,[...prepared,editing?'UpdateItem':'DeleteItem']);
+    // Синтетический fetch отклоняет UpdateItem до регистрации в writes.
+    assert.deepEqual(old.trace,[...prepared,'save',...(editing?[]:['DeleteItem'])]);
+    assert.equal(old.writes.length,editing?0:1);assert.equal(old.effects,0);
+  }
+  const bytes=Buffer.from(old.bytes),entries={[alias(other)]:adjacent};
+  if(field)entries[alias(id)]={...pending[alias(id)],personalOp:field,target:hash(editing?'Итоги':'MoveToDeletedItems')};
+  assert.deepEqual(JSON.parse(bytes).entries,entries);
+
+  const s={...state(),bytes:Buffer.from(bytes)},{api,meet}=boot(s),requests=[],results=[],observed={...api};
+  let failure;
+  for(const [name,fn] of Object.entries(api))if(typeof fn==='function')observed[name]=async(...args)=>{
+    requests.push([name,...args]);
+    try{
+      const result=await api[name](...args);
+      if(/Pending$|Reconcile$/.test(name))results.push(structuredClone(result));
+      return result;
+    }catch(err){if(name==='personalDeleteStage')failure=err;throw err;}
+  };
+  const e=await testPage(observed,[]),create=e.document.createElement;
+  e.document.createElement=tag=>{
+    const attrs=new Map();
+    return {...create(tag),setAttribute:(k,v)=>attrs.set(k,String(v)),getAttribute:k=>attrs.get(k)??null,
+      removeAttribute:k=>attrs.delete(k)};
+  };
+  const lookup='Найти попытку для этого события',check='Сверить предыдущую попытку без повтора';
+  const controls=label=>e.pBrowse.children.filter(n=>!n.hidden&&n.textContent===label);
+  function button(label){
+    const nodes=controls(label);assert.equal(nodes.length,1,label);
+    const [node]=nodes;assert.equal(node.tag,'button');assert.equal(node.type,'button');
+    assert.equal(node.disabled,false);assert.equal(typeof node.onclick,'function');
+    if(label===lookup)assert.equal(node.getAttribute('aria-describedby'),'pBrowseStatus');
+    return node;
+  }
+  const expected=[['personalList',key,true],['personalInspect',key,id]];
+  function verify(reconciled=false){
+    assert.deepEqual(requests,expected);
+    const trace=reconciled?[...reads,...strict]:reads;
+    assert.deepEqual(s.trace,trace);assert.deepEqual(s.fetches,trace);
+    assert.deepEqual(s.calls,old.calls.slice(0,trace.length));
+    assert.deepEqual(s.bytes,bytes);assert.deepEqual(s.writes,[]);assert.equal(s.effects,0);
+    assert.equal(meet.personalEdits.size,0);assert.equal(meet.personalEditSeq,0n);assert.equal(e.staged,undefined);
+    assert.deepEqual(controls('Переместить в «Удалённые»'),[]);assert.equal(e.pSubject.value,'Оставить черновик');
+    assert.doesNotMatch(e.pBrowseStatus.textContent,/Новая операция не отправлена\./);
+  }
+  requests.length=0;
+  await e.pList.onclick();e.pCandidate.value=id;e.pCandidate.onchange();await e.pOpen.onclick();
+  verify();assert.equal(e.pDetail.hidden,false);
+  if(background){
+    const gate=pauseAt(s,'journal'),preview=e.pBrowse.children.find(n=>!n.hidden&&/^Предпросмотр перемещения/.test(n.textContent));
+    const running=preview.onclick();await gate.entered;e.document.hidden=true;gate.resume();await running;
+    assert.equal(failure?.code,'Uncertain');e.document.hidden=false;
+    expected.push(['personalDeleteStage',key,id,view.revision]);verify();
+  }
+  assert.deepEqual(results,[]);assert.deepEqual(controls(check),[]);
+  const beforeLookup=s.journalReads??0;
+  await button(lookup).onclick();
+  expected.push(['personalItemPending',key,id]);verify();
+  assert.equal(s.journalReads,beforeLookup+1);
+  const found={owner,id,field};
+  assert.deepEqual(results,[found]);
+  if(!field){
+    assert.equal(e.pBrowseStatus.textContent,'Для этого события в журнале нет незавершённых попыток.');
+    assert.deepEqual(controls(check),[]);return;
+  }
+  assert.match(e.pBrowseStatus.textContent,editing?/тем/iu:/перемещ/iu);
+  await button(check).onclick();
+  expected.push([editing?'personalSubjectReconcile':'personalDeleteReconcile',key,id]);verify(true);
+  assert.deepEqual(results,[found,{owner,state:'unchanged',verified:false}]);
+  assert.match(e.pBrowseStatus.textContent,/не подтвержд/iu);
+});
+
 // Из формы через реальный getAPI до синтетического fetch. Не подменяем Stage или Confirm.
 for(const mode of ['ACK','до эффекта','после эффекта','Назад','отзыв','нет Delete','новая версия','TB163','TB163 после проверки'])
 test(`Из формы до fetch: ${mode}`,async()=>{
   const initial={id,ck:'v',subject,organizer:owner},server={calendar:new Map([[id,{...initial}]]),deleted:new Map()};
   const s={now,server,journal:structuredClone(neighbor),mode,trace:[],fetches:[],calls:[],writes:[],effects:0};
-  const {api,appinfo,meet,post}=boot(s),calls=[];
+  const {api,appinfo,meet,post,rows}=boot(s),calls=[],bytes=Buffer.from(s.bytes);
   if(mode==='TB163')appinfo.version='163.0';
   const e=await testPage(api,calls);
   await e.pList.onclick();assert.ok(e.pCandidate.children.some(n=>n.value===id),e.pBrowseStatus.textContent);
@@ -397,9 +729,31 @@ test(`Из формы до fetch: ${mode}`,async()=>{
   const seen=s.fetches.slice();await assert.rejects(api.personalDeleteConfirm(token),{code:mode==='TB163 после проверки'?'BETA_READONLY':'PreviewExpired'});
   assert.deepEqual(s.fetches,seen);assert.deepEqual(s.writes,attempt?[post]:[]);
   assert.deepEqual(s.journal,attempt?pending:neighbor);
-  if(mode!=='Назад'){
+  if(mode==='новая версия'){
+    const status=e.pBrowseStatus.textContent;
+    assert.equal(e.confirmError?.code,'Stale');
+    assert.equal(rows[0].ck,'v');
+    assert.deepEqual(s.calls.slice(6),s.calls.slice(3,6));
+    assert.deepEqual(structuredClone(await api.personalDeletePending(key)),{owner,items:[]});
+    noWrite(s,bytes,expected);
+
+    rows[0].ck=server.calendar.get(id).ck;
+    assert.equal(e.pList.disabled,false);await e.pList.onclick();
+    assert.equal(e.pDetail.hidden,true);assert.ok(e.pCandidate.children.some(n=>n.value===id));
+    e.pCandidate.value=id;e.pCandidate.onchange();assert.equal(e.pOpen.disabled,false);
+    noWrite(s,bytes,expected);await e.pOpen.onclick();
+    assert.equal(e.pDetail.hidden,false,e.pBrowseStatus.textContent);
+    assert.match(e.pDetail.textContent,/a@example.invalid.*Планы.*2030/);
+    const preview=button(/^Предпросмотр перемещения/);
+    assert.ok(preview&&!preview.disabled);await action();
+    assert.deepEqual(calls,[stage,['personalDeleteConfirm',token]]);
+    assert.equal(move(),undefined);assert.equal(e.pSubject.value,'Оставить черновик');
+    noWrite(s,bytes,[...expected,...reads]);
+    assert.deepEqual(server.calendar,new Map([[id,{...initial,ck:'v2'}]]));
+    assert.equal(status,'Данные события устарели. Запрос на перемещение не отправлен. Обновите список и откройте событие заново.');
+  }else if(mode!=='Назад'){
     assert.match(e.pBrowseStatus.textContent,mode==='ACK'?/^Запрос принят\./:/^Результат запроса неизвестен\./);
-    assert.match(e.pBrowseStatus.textContent,/Перенос не подтверждён.*Сверить без повтора/);
+    assert.equal(e.pBrowseStatus.textContent,instruction(mode));
     assert.ok(!e.pBrowseStatus.textContent.includes(token));
   }
   const moved=attempt&&mode!=='до эффекта';assert.equal(s.effects,moved?1:0);
