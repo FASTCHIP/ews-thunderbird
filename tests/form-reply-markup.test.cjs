@@ -112,7 +112,7 @@ const meetingHooks = `allDay body busy cancel categories commentNote controls de
   pRecMonday pRecTuesday pRecWednesday pRecThursday pRecFriday pRecSaturday pRecSunday
   refresh reminder replyAttachments replyAttachmentsStatus replyComment replyCommentRow
   replyPanel required resources review reviewBody reviewBodyText reviewHeading reviewText send sensitivity start status subject switchConfirm
-  switchNotice switchStay switchText tabNew tabOrg tabPersonal tabReply verbs writeWarning zone`.split(/\s+/);
+  sharedToggle sharedRegion sharedRoot switchNotice switchStay switchText tabNew tabOrg tabPersonal tabReply verbs writeWarning zone`.split(/\s+/);
 
 function readMeetingHooks(js) {
   const captures = (source, pattern) => [...source.matchAll(pattern)].map(match => match[1]);

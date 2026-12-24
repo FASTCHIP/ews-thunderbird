@@ -69,7 +69,7 @@ function restoreOccurrenceFocus(opener){
 }
 function enabled(){return !busy&&!!$('owner').value;}
 function lock(on){
- busy=on;$('owner').disabled=on||fromMessage||!!pending;for(const e of document.querySelectorAll('button'))e.disabled=on||e.dataset.unavailable==='yes';for(const e of document.querySelectorAll('#controls input,#controls select,#controls textarea'))e.disabled=on;
+ busy=on;$('owner').disabled=on||fromMessage||!!pending;for(const e of document.querySelectorAll('button'))if(!e.closest?.('#sharedRegion'))e.disabled=on||e.dataset.unavailable==='yes';for(const e of document.querySelectorAll('#controls input,#controls select,#controls textarea'))e.disabled=on;
  syncMeetingDates();
  syncMeetingRecurrenceDisabled();
  syncPersonalRecurrenceDisabled();
@@ -79,7 +79,12 @@ function lock(on){
   const {view,button}=pendingAttachmentFocus;pendingAttachmentFocus=null;
   if(view.current()&&view.box.contains(button)&&keepsAttachmentFocus(view,button))button.focus();
  }
+ if(!on&&pendingSharedFocus){
+  const toggle=pendingSharedFocus;pendingSharedFocus=null;
+  if(!document.activeElement||document.activeElement===document.body)toggle.focus();
+ }
 }
+let pendingSharedFocus=null;
 async function work(fn,report=tell){if(busy)return;lock(true);if(report!==tellOccurrence||!occurrenceStatus())tell('');if(report!==tell)report('');try{await fn();}catch(e){report(e.message||'Ошибка EWS');}finally{lock(false);}}
 function dates(s,e){return new Date(s).toLocaleString()+' — '+new Date(e).toLocaleString();}
 function localOffset(date){
@@ -163,12 +168,27 @@ function recNumber(id,max,name){
 }
 function recurrenceInput(type,kind,{prefix='rec',startValue=$('start')?.value||'',endDate=$('recEndDate')?.value||'',personal=false}={}){
  if(!type)return undefined;
- if(!['Daily','Weekly','AbsoluteMonthly'].includes(type))throw Error('Выберите тип повтора.');
+ if(!['Daily','Weekly','AbsoluteMonthly','RelativeMonthly','AbsoluteYearly','RelativeYearly'].includes(type))throw Error('Выберите тип повтора.');
  const recurrence={type,interval:recNumber(prefix+'Interval',999,'Интервал повтора')};
  if(type==='Weekly'){
   recurrence.days=recDayKeys.filter(day=>$(prefix+day)?.checked);
   if(!recurrence.days.length)throw Error('Выберите хотя бы один день недели.');
  }else if(type==='AbsoluteMonthly')recurrence.dayOfMonth=recNumber(prefix+'DayOfMonth',31,'Число месяца');
+  if(type==='AbsoluteYearly'||type==='RelativeMonthly'||type==='RelativeYearly'){
+   const start=recDate(startValue.slice(0,10));
+   if(!start)throw Error('Сначала укажите дату начала.');
+   const day=start.getUTCDate();
+   if(type.endsWith('Yearly')){
+    if(recurrence.interval!==1)throw Error('Для годового повтора укажите интервал 1.');
+    recurrence.month=['January','February','March','April','May','June','July','August','September','October','November','December'][start.getUTCMonth()];
+   }
+   if(type==='AbsoluteYearly')recurrence.dayOfMonth=day;
+   else{
+    recurrence.days=[recWeek[start.getUTCDay()]];
+    const nextWeek=new Date(start);nextWeek.setUTCDate(day+7);
+    recurrence.index=nextWeek.getUTCMonth()!==start.getUTCMonth()?'Last':['First','Second','Third','Fourth'][Math.floor((day-1)/7)];
+   }
+  }
  const range={kind};
  if(kind==='count')range.count=recNumber(prefix+'Count',999,personal?'Количество событий':'Количество встреч');
  else if(kind==='date'){
@@ -179,6 +199,12 @@ function recurrenceInput(type,kind,{prefix='rec',startValue=$('start')?.value||'
  }else if(kind!=='none')throw Error('Выберите условие окончания повтора.');
  return {...recurrence,range};
 }
+function recurrenceForecast(recurrence,dates){
+ if(!recurrence||!Array.isArray(dates)||!dates.length)return '';
+ const first=dates.slice(0,3);
+ for(const [i,day] of first.entries())if(typeof day!=='string'||day.startsWith('0000-')||!recDate(day)||(i&&day<=first[i-1]))return '';
+ return `\nПервые даты: ${first.join(', ')} (расчёт по правилу, без учёта исключений сервера).`;
+}
 function recurrenceSummary(recurrence,personal=false){
  if(!recurrence)return 'Повтор: нет';
  const {type,interval,days,dayOfMonth,range}=recurrence;
@@ -186,6 +212,14 @@ function recurrenceSummary(recurrence,personal=false){
  const pattern=type==='Daily'?'ежедневно':type==='Weekly'?'еженедельно':'ежемесячно';
  const detail=type==='Weekly'?' — '+days.map(day=>recDays[day]).join(', '):type==='AbsoluteMonthly'?` — ${dayOfMonth}-го числа`:'';
  const ending=range.kind==='count'?`число ${personal?'событий':'встреч'}: ${range.count}`:range.kind==='date'?`до ${range.end.split('-').reverse().join('.')} включительно`:'без окончания';
+ if(type==='RelativeMonthly'||type==='AbsoluteYearly'||type==='RelativeYearly'){
+  const month=['January','February','March','April','May','June','July','August','September','October','November','December'].indexOf(recurrence.month)+1;
+  const which={First:'1-й',Second:'2-й',Third:'3-й',Fourth:'4-й',Last:'последний'}[recurrence.index];
+  const label=type==='RelativeMonthly'?`каждые ${interval} мес.`:'ежегодно';
+  const day=type==='AbsoluteYearly'?String(dayOfMonth).padStart(2,'0')+'.'+String(month).padStart(2,'0'):
+    `${which} день недели: ${recDays[days[0]]}`+(month?`, месяц ${month}`:'');
+  return `Повтор: ${label} — ${day}; ${ending}`;
+ }
  return `Повтор: ${interval===1?pattern:`каждые ${interval} ${period}`}${detail}; ${ending}`;
 }
 function syncMeetingRecurrenceDisabled(){
@@ -610,7 +644,7 @@ function personalSchedulePairEditor(){
  };
 }
 function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=personalDeleteEditor(),daysEditor=personalDaysEditor(),busyEditor=personalBusyEditor(),reminderEditor=personalReminderEditor(),sensitivityEditor=personalSensitivityEditor(),categoriesEditor=personalCategoriesEditor(),detailsEditor=personalDetailsEditor(),descriptionEditor=personalDescriptionEditor(),
- schedulePairCheck=typeof api.personalSchedulePairCheck==='function'?checkSchedulePair:null,schedulePairEditor=nativePairEditor){
+ schedulePairCheck=typeof api.personalSchedulePairCheck==='function'?checkSchedulePair:null,schedulePairEditor=nativePairEditor,fileAdapter=null,descriptionAdapter=null,previewAdapter=null){
  const pairAvailable=()=>typeof schedulePairCheck==='function'&&
   (schedulePairCheck!==checkSchedulePair||typeof api.personalSchedulePairCheck==='function');
  const pairReviewAvailable=()=>typeof schedulePairEditor?.stage==='function'&&
@@ -673,7 +707,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    hint.textContent='Это текстовое представление. Исходный формат не проверен. Сравнение выполняется здесь, сверка проверяет исходный текст в Exchange. Ничего не сохранено.';
   }
   hint.textContent+=' Сохранение описания недоступно: нельзя гарантировать сохранность исходного форматирования (HTML/RTF) и вложений.';
-  const initialHint=hint.textContent;
+  const initialHint=hint.textContent,allowedHint='Доступно сохранение обычного текста после проверки всех вложений. Для записи выберите «Сохранить текст описания» и подтвердите результат обзора.';
   box.append(legend,hint,label,edit,compare,reset);
   if(check)box.append(check);
   box.append(result);panel.append(box);
@@ -712,7 +746,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   }
   function sync(){
    if(warning&&warning!==deleteReview?.notice&&!active())dismiss();
-   hint.textContent=initialHint+(dirty()?' Чтобы изменить другие поля или удалить событие, верните исходное описание или нажмите «Сбросить черновик описания».':'');
+   hint.textContent=(target.content?.formatted?`Можно изменить один фрагмент ${target.content.format} здесь или несколько по отдельности ниже. Верните исходный текст, чтобы снова открыть раздельную правку.`:target.content?.editable?allowedHint:initialHint)+(dirty()?' Чтобы изменить другие поля или удалить событие, верните исходное описание или нажмите «Сбросить черновик описания».':'');
    // Блокировка формы на время inspect сама по себе не отменяет обзор.
    if(review&&(edit.value!==review.after||meetingWritesBlocked()||(!checkingCardSwitch&&!canReview())))release();
    if(editableDescription&&eligible&&!review&&!box.hidden){
@@ -728,8 +762,41 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
    if(!ready&&remote){request=null;remote=false;result.textContent='';}
    check.disabled=!!warning||!ready||!!request||!changed();
   }
+  // Отдельная локальная копия именно видимого текста. Не выдаём её за
+  // исходный HTML/RTF и не создаём ни токена, ни записи в журнале.
+  let textUrl=null,timer=null;
+  function revokeText(){
+   if(timer!==null){clearTimeout(timer);timer=null;}
+   if(textUrl!==null){const old=textUrl;textUrl=null;URL.revokeObjectURL(old);}
+  }
+  if(typeof Blob==='function'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'&&
+     typeof URL.revokeObjectURL==='function'&&typeof setTimeout==='function'&&typeof clearTimeout==='function'){
+   const save=placeButton('Скачать черновик .txt',hint.id);
+   target.revokeExport=()=>{
+    save.disabled=true;save.title='Привязка изменилась. Откройте запись заново.';revokeText();
+   };
+   save.onclick=()=>{
+    const text=edit.value;
+    const live=()=>!save.disabled&&active()&&sameOptionView(target)&&!document.hidden&&target.descriptionDraft?.edit===edit&&
+     !edit.disabled&&!review&&!request&&edit.value===text&&Array.from(panel.children).includes(box)&&
+     Array.from(box.children).includes(save);
+    if(!live())return;
+    if(!valid(text)){result.textContent='Нельзя выгрузить этот черновик: проверьте длину и символы.';return;}
+    revokeText();
+    try{
+     const blob=new Blob([text],{type:'text/plain;charset=utf-8'}),link=document.createElement('a');
+     const next=URL.createObjectURL(blob);
+     if(!live()){URL.revokeObjectURL(next);return;}
+     textUrl=next;link.href=next;link.download='description.txt';
+     link.onclick=e=>{if(!live()||textUrl!==next)e.preventDefault();};
+     timer=setTimeout(()=>{if(textUrl===next)revokeText();},30000);
+     link.click();
+    }catch{revokeText();if(live())result.textContent='Не удалось подготовить текстовый файл. Черновик сохранён в форме.';}
+   };
+   box.append(save);
+  }
   const invalidate=()=>{
-   version++;cancelCardSwitch();
+   revokeText();version++;cancelCardSwitch();
    dismiss();
    request=null;remote=false;result.textContent='';
    if(review)release();
@@ -737,7 +804,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   };
   edit.oninput=()=>{
    if(target!==card||box.hidden)return;
-   target.days?.textChanged();invalidate();
+   target.days?.textChanged();invalidate();target.content?.onDraftInput?.();
   };
   reset.onclick=()=>{
    if(!active()||reset.disabled)return;
@@ -796,7 +863,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   return {box,edit,active,sync,dirty,switchSnapshot,get checking(){return !!request;},get reviewing(){return !!review;},syncInput(){
    edit.disabled=reset.disabled=confirming||!!target.days?.reviewing||(!review&&reviewBusy());
   },clear(){
-   dismiss();box.hidden=edit.disabled=true;edit.value='';request=null;remote=false;release();removeDetailsButton(stage);stage=null;
+   revokeText();dismiss();box.hidden=edit.disabled=true;edit.value='';request=null;remote=false;release();removeDetailsButton(stage);stage=null;
    edit.oninput=compare.onclick=reset.onclick=null;
    if(check)check.onclick=null;
    box.remove?.();target.descriptionDraft=null;
@@ -1626,7 +1693,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(deleteSummary.textContent)deleteSummary.textContent='';
   discardDelete(token);
  }
- if(typeof window!=='undefined')window.addEventListener('pagehide',()=>{pageClosed=true;clearPrevious();clearEditLookup();clearMoveLookup();syncOptionResets();schedule?.remove();syncDetails();syncCategories();syncSensitivity();syncReminder();syncBusy();card?.days?.clear();card?.descriptionDraft?.clear();clearDeleteCheck();resetDeleteReview();});
+ if(typeof window!=='undefined')window.addEventListener('pagehide',()=>{pageClosed=true;clearCardPanels();clearPrevious();clearEditLookup();clearMoveLookup();syncOptionResets();schedule?.remove();syncDetails();syncCategories();syncSensitivity();syncReminder();syncBusy();card?.days?.clear();card?.descriptionDraft?.clear();clearDeleteCheck();resetDeleteReview();});
  // Состав редакторов определяем при открытии карточки, а не по видимости при клике.
  function moveCardBinding(target){
   const content=detail.textContent,locationInput=place?.oninput;
@@ -2079,7 +2146,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   clearPrevious();
   const target=card;
   card?.descriptionDraft?.clear();
-  confirming=true;clearTime();clearLocation();clearSubject();syncReconcile();detail.hidden=true;detail.textContent='';
+  confirming=true;clearCardPanels();clearTime();clearLocation();clearSubject();syncReconcile();detail.hidden=true;detail.textContent='';
   const saving=`Сохраняем и проверяем ${field} в Exchange…`;
   status.textContent=saving;
   let verified=false,refusal;
@@ -2837,7 +2904,400 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   if(checkButton)checkButton.disabled=checking;
   syncReconcile();
  }
+ // Файлы и проверка формата доступны только через явно переданные адаптеры VM.
+ function cardPanelLive(target,kind,root){
+  // Поздний ответ старой панели не должен отзывать новую карточку.
+  if(card!==target||target[kind]?.root!==root)return false;
+  if(!target.submitted&&sameOptionView(target)&&!panel.hidden&&!detail.hidden&&Array.from(panel.children).includes(root))return true;
+  // Ящик или строка могли измениться без change. Черновики не сбрасываем.
+  detail.textContent='';detail.hidden=true;
+  status.textContent='Выбор изменился. Проверьте запись заново.';
+  clearCardPanels();
+  return false;
+ }
+ function showDescriptionFormat(target){
+  if(typeof descriptionAdapter?.create!=='function'||pageClosed)return;
+  try{
+   const owner=descriptionAdapter.create(target.key,target.id,target.owner);
+   if(typeof owner?.inspect!=='function'||typeof owner.revoke!=='function')return;
+   if(card!==target||!target.current()||pageClosed){owner.revoke();return;}
+   const root=document.createElement('div'),result=document.createElement('pre');
+   result.id='pDescriptionFormat';result.setAttribute?.('role','status');
+   const button=placeButton('Проверить формат описания',result.id);
+   const live=()=>cardPanelLive(target,'format',root);
+   let reading=false;
+   button.onclick=async()=>{
+    if(!live()||reading)return;
+    reading=button.disabled=true;
+    result.textContent='Проверяем формат описания…';
+    let text='Не удалось проверить формат описания.';
+    try{
+     const view=await owner.inspect(live);
+     if(!live())return;
+     const reasons=await view?.read();
+     if(Array.isArray(reasons)&&reasons.every(reason=>typeof reason==='string'))
+      text=reasons.length?reasons.join('\n'):'Ограничения формата не обнаружены.';
+    }catch{ /* Не показываем содержимое ошибки хоста. */ }
+    if(!live())return;
+    result.textContent=text;
+    reading=button.disabled=false;
+   };
+   target.format={root,result,owner};
+   root.append(button,result);panel.append(root);
+  }catch{ /* Проверка формата необязательна для черновика. */ }
+ }
+ // Локальное сравнение имён и размеров. У метаданных нет идентификаторов
+ // вложений, поэтому этот просмотр принципиально не создаёт команд записи.
+ function contentPanel(target,info,originalText){
+  if(!('contentInspect' in api)||typeof api.contentInspect!=='function'||!target.revision||pageClosed||meetingWritesBlocked())return;
+  const root=document.createElement('section'),message=document.createElement('p'),controls=document.createElement('div'),confirmation=document.createElement('div');
+  root.className='item-actions';root.setAttribute('aria-label','Вложения и описание в Exchange');message.setAttribute('role','status');
+  let tick=0,draftEpoch=0,review=null,url=null,link=null,working=false,dead=false,syncParts=null;
+  const {key,id,revision}=target;
+  const valid=()=>!dead&&!pageClosed&&!document.hidden&&cardPanelLive(target,'content',root)&&target.current()&&
+    !meetingWritesBlocked()&&!busy&&!confirming&&!pending&&!otherReviewBusy()&&root.isConnected&&!root.hidden;
+  const status=s=>{message.textContent=s;};
+  function drop(){
+   if(url){URL.revokeObjectURL(url);url=null;}link?.remove();link=null;
+   if(review){const token=review.token;review=null;api.changeDiscard(token).catch(()=>{});}
+   confirmation.replaceChildren();
+  }
+  function dispose(){dead=true;tick++;syncParts=null;drop();controls.replaceChildren();root.replaceChildren();root.remove?.();target.descriptionDraft?.sync();}
+  function button(label,parent,run){
+   const node=document.createElement('button');node.type='button';node.textContent=label;
+   node.addEventListener('click',async()=>{
+    if(working||node.disabled||!valid()||!root.contains(node)||node.hidden||node.closest('[hidden]'))return;
+    const seq=++tick,live=()=>seq===tick&&valid();working=true;node.disabled=true;
+    try{await run(live,node);}catch{if(live())status('Не удалось подтвердить результат. Проверьте запись чтением. Не повторяйте запрос.');}
+    finally{working=false;if(!dead&&node.isConnected)node.disabled=false;}
+   });parent.append(node);return node;
+  }
+  function reset(){tick++;syncParts=null;drop();controls.replaceChildren();if(target.content?.root===root){target.content.editable=target.content.formatted=false;target.descriptionDraft?.sync();}}
+  function renderResult(state){
+   if(state==='verified'||state==='matches'){
+    reset();status(state==='matches'?'Изменения найдены чтением. Повтора не было. Обновите календарь.':'Изменения подтверждены чтением. Обновите календарь и откройте запись заново.');
+   }else if(state==='uncertain')status('Ответ не подтверждён. Не повторяйте запрос. Используйте «Сверить файлы и текст».');
+   else if(state==='none')status('Нет незавершённых операций с файлами или текстом.');
+   else status('Изменение не разрешено либо запись изменилась. Проверьте права и обновите календарь.');
+  }
+  async function prepare(list,kind,value,live,checkValue=()=>true){
+   const epoch=draftEpoch,sameInput=()=>epoch===draftEpoch&&checkValue();
+   const description=kind==='body'||kind==='bodyParts';
+   const isolated=()=>!target.submitted&&!loading&&!reconciling&&!reviewBusy()&&!otherOptionsDirty()&&fieldsAndDatesClean(target)&&(description||!descriptionDirty());
+   drop();if(!live()||!sameInput())return;
+   if(!isolated()){status('Сначала завершите остальные правки этой карточки. Черновик сохранён.');return;}
+   status('Перечитываем запись и содержимое файлов…');
+   const data=await api.contentStage(key,id,revision,list,kind,value);
+   if(!live()||!sameInput()){
+    if(data?.token)await api.changeDiscard(data.token);if(live())status('Данные изменились. Подготовьте новый обзор.');return;
+   }
+   if(data?.status!=='review')return renderResult(data?.status);
+   review=data;status('Проверьте ящик и изменение. Отправки приглашений не будет.');
+   const summary=document.createElement('pre');summary.textContent=data.summary;confirmation.append(summary);
+   const back=button('Назад без изменения',confirmation,()=>{drop();status('Подготовка отменена. Данные не отправлялись.');});
+   button('Подтвердить изменение',confirmation,async(current,node)=>{
+    if(review!==data||!isolated()||!sameInput()||!confirmation.contains(summary)||summary.hidden||summary.textContent!==data.summary||
+       summary.closest('[hidden]')||node.parentNode!==confirmation){drop();status('Обзор устарел.');return;}
+    const acceptedText=target.descriptionDraft?.edit?.value;
+    review=null;syncParts=null;confirmation.replaceChildren();controls.replaceChildren();status('Сохраняем и сверяем…');
+    const answer=await api.changeCommit(data.token);if(!current())return;
+    if(answer?.status==='verified'&&description&&draftEpoch===epoch&&target.descriptionDraft?.edit?.value===acceptedText)target.descriptionDraft?.clear();
+    renderResult(answer?.status);
+   });back.focus();
+  }
+  button('Проверить файлы и описание',root,async live=>{
+   drop();syncParts=null;controls.replaceChildren();target.content.editable=target.content.formatted=false;target.descriptionDraft?.sync();status('Проверяем права, формат и состав файлов…');
+   const view=await api.contentInspect(key,id,revision);if(!live())return;
+   if(view?.status!=='ok'){status('Работа с содержимым недоступна: нет подтверждённого доступа, версии или исходного формата.');return;}
+   if(info?.partial!==false||!Array.isArray(info.files)||!Array.isArray(view.files)||view.files.length!==info.files.length||
+      view.files.some((f,i)=>f.name!==info.files[i].name||f.size!==info.files[i].size)||view.description!==originalText){
+    status('Содержимое изменилось. Обновите календарь и откройте запись заново.');return;
+   }
+   target.content.format=view.format;target.content.editable=view.editable===true;target.content.formatted=view.formatted===true;target.descriptionDraft?.sync();
+   status(view.editable?'Проверено. Выберите одно изменение.':view.filesEditable?
+    `Описание: ${view.format}. ${view.formatted?'Можно изменить текст с сохранением разметки.':'Описание только для чтения.'} Разрешены операции с обычными файлами. Встроенные части защищены.`:
+    'Доступно только чтение. Нельзя подтвердить сохранность формата и вложений.');
+   view.files.forEach((f,i)=>{
+    const row=document.createElement('div');row.className='row';controls.append(row);
+    if(f.readable)button(`Скачать №${i+1}: ${f.name}`,row,async current=>{
+     drop();const data=await api.contentRead(key,id,revision,view.list,i);if(!current())return;
+     if(data?.status!=='file'||data.data.name!==f.name||data.data.size!==f.size){reset();status('Список изменился или чтение запрещено.');return;}
+     const blob=attachmentBlob(data.data,{name:f.name,size:f.size});const href=URL.createObjectURL(blob);
+     if(!current()){URL.revokeObjectURL(href);return;}
+     url=href;const a=link=document.createElement('a');a.download=safeAttachmentName(f.name);a.href=href;a.textContent='Сохранить: '+a.download;
+     a.addEventListener('click',event=>{if(link!==a||a.href!==href||!valid()||!root.contains(a))event.preventDefault();});
+     row.append(a);a.focus();status('Файл проверен. Сохраните его по ссылке.');
+    });
+    if(f.inline)row.textContent=`№${i+1}: ${f.name} — встроенная часть, защищена`;
+    if(view.filesEditable&&f.readable&&!f.inline)button('Удалить №'+(i+1),row,current=>prepare(view.list,'remove',String(i),current));
+   });
+   if(!view.filesEditable)return;
+   const picker=document.createElement('input');picker.type='file';picker.setAttribute('aria-label','Файл для добавления в Exchange');controls.append(picker);
+   picker.addEventListener('change',()=>{drop();status('Файл выбран. Для отправки нужен обзор и подтверждение.');});
+   button('Добавить выбранный файл',controls,async current=>{
+    const f=picker.files?.[0];if(!f||!f.size||f.size>10485760){status('Выберите непустой файл до 10 МиБ.');return;}
+    const bytes=new Uint8Array(await f.arrayBuffer());if(!current()||f!==picker.files?.[0]||bytes.byteLength!==f.size)return;
+    let raw='';for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    await prepare(view.list,'add',JSON.stringify({name:f.name,type:f.type||'application/octet-stream',base64:btoa(raw)}),current,()=>picker.files?.[0]===f);
+   });
+   const edit=target.descriptionDraft?.edit;
+   const gaps=view.gaps,join=parts=>parts.map((s,i)=>gaps[i]+s).join('')+gaps.at(-1);
+   if(edit&&view.formatted&&Array.isArray(view.parts)&&view.parts.length>1&&Array.isArray(gaps)&&gaps.length===view.parts.length+1&&
+      gaps.every(s=>typeof s==='string'&&/^[\n\t]*$/.test(s))&&join(view.parts)===originalText){
+    const group=document.createElement('fieldset'),caption=document.createElement('legend');
+    caption.textContent=`Фрагменты ${view.format} — редактируйте текст по частям. Оформление и разрывы строк сохраняются.`;
+    group.className='description-parts';group.append(caption);
+    const fields=view.parts.map((value,i)=>{
+     const input=document.createElement('input'),label=document.createElement('label');
+     input.type='text';input.id='pBodyPart'+(i+1);input.maxLength=16000;input.value=value;
+     const line=gaps.slice(0,i+1).join('').split('\n').length;
+     label.textContent=`Фрагмент ${i+1} · строка ${line}${gaps[i].endsWith('\t')?' · после табуляции':''}`;
+     label.append(input);group.append(label);
+     input.addEventListener('input',()=>{
+      if(!root.contains(group)||edit.disabled||!valid()||group.disabled)return;
+      const joined=join(values());
+      if(joined.length>16000){input.value=last[i];drop();status('Описание не может быть длиннее 16 000 символов.');return;}
+      last=values();edit.value=joined;edit.dispatchEvent(new Event('input',{bubbles:true}));
+     });
+     return input;
+    });
+    const values=()=>fields.map(input=>input.value);let last=values();
+    const sync=()=>{
+     if(edit.value===originalText){fields.forEach((f,i)=>{f.value=view.parts[i];});last=values();}
+     group.disabled=edit.value!==join(values());
+    };
+    syncParts=sync;sync();controls.append(group);
+    button(`Сохранить фрагменты ${view.format}`,group,current=>{
+     const parts=values(),value=join(parts);
+     if(group.disabled||!value||parts.some(s=>!s)||edit.value!==value){status('Каждый фрагмент должен содержать текст.');return;}
+     return prepare(view.list,'bodyParts',JSON.stringify(parts),current,()=>
+      group.isConnected&&root.contains(group)&&!group.closest('[hidden]')&&!group.disabled&&edit.isConnected&&!edit.disabled&&edit.value===value&&fields.every((f,i)=>f.value===parts[i]&&group.contains(f)));
+    });
+   }
+   if(edit&&(view.editable||view.formatted))button(view.formatted?`Сохранить текст с оформлением ${view.format}`:'Сохранить текст описания',controls,current=>{
+    const proposed=edit.value;return prepare(view.list,'body',proposed,current,()=>edit.isConnected&&!edit.disabled&&edit.value===proposed);
+   });
+  });
+  button('Сверить файлы и текст',root,async live=>{
+   drop();controls.replaceChildren();const r=await api.contentReconcile(key,id);if(!live())return;
+   renderResult(r?.state==='target-present'?'matches':r?.state?'uncertain':r?.status);
+  });
+  function onDraftInput(){
+   if(dead)return;
+   draftEpoch++;syncParts?.();
+   if(review){drop();status('Текст изменился. Подготовьте новый обзор.');}
+  }
+  target.content={root,dispose,onDraftInput};root.append(message,controls,confirmation);panel.append(root);
+ }
+ function showListPlan(target,info){
+  if(fileAdapter||previewAdapter||pageClosed||!info||info.partial!==false||
+     !Array.isArray(info.files)||info.files.length>20||typeof target.revision!=='string'||
+     !/^[0-9a-f]{64}$/.test(target.revision))return;
+  const valid=file=>typeof file?.name==='string'&&file.name.length<=255&&file.name.trim()!==''&&
+   !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(file.name)&&Number.isSafeInteger(file.size)&&file.size>=0&&file.size<=52428800;
+  const before=[];
+  for(const file of info.files){
+   if(!valid(file))return;
+   before.push({name:safeAttachmentName(file.name),size:file.size});
+  }
+  const total=rows=>rows.reduce((s,f)=>s+f.size,0);
+  const key=name=>safeAttachmentName(name).normalize('NFKC').toLowerCase();
+  const root=document.createElement('div'),opener=placeButton('Сравнить список файлов локально','pDetail');
+  root.className='local-list-plan';
+  const live=()=>cardPanelLive(target,'listPlan',root);
+  let token=null;
+  function dispose(){
+   const old=token;token=null;
+   if(old){old.picker.value='';old.preview.textContent='';old.inside.replaceChildren();}
+   root.replaceChildren();
+  }
+  const line=(f,i)=>`${i+1}. ${f.name} (${f.size} Б)`;
+  const list=rows=>`${rows.length} шт., ${total(rows)} Б`+(rows.length?'\n'+rows.map(line).join('\n'):'');
+  opener.onclick=()=>{
+   if(token||!live())return;
+   const inside=document.createElement('section'),preview=document.createElement('pre');
+   const picker=document.createElement('input'),label=document.createElement('label'),hint=document.createElement('p');
+   const close=placeButton('Закрыть сравнение','pDetail');
+   const here=token={inside,preview,picker};
+   const active=()=>token===here&&live()&&token===here;
+   hint.textContent='Только сравнение имён и размеров. Содержимое не читается. Изменить вложения в Exchange здесь нельзя.';
+   preview.setAttribute('role','status');preview.setAttribute('aria-label','Локальный результат');
+   picker.type='file';picker.multiple=false;picker.disabled=before.length>=20;
+   label.textContent=picker.disabled?'Достигнут предел: 20 файлов.':'Выберите файл для сравнения';
+   label.append(picker);
+   function render(rows){if(active())preview.textContent=`До: ${list(before)}\nПосле: ${list(rows)}`;}
+   picker.onchange=()=>{
+    if(!active())return;
+    const files=picker.files,f=files?.length===1?files[0]:null;
+    picker.value='';
+    if(!f||!valid(f)||before.length>=20||total(before)+f.size>104857600){
+     preview.textContent='Выберите один файл до 50 МиБ. Общий предел — 20 файлов и 100 МиБ.';return;
+    }
+    if(before.some(row=>key(row.name)===key(f.name))){preview.textContent='Такое имя уже есть в списке.';return;}
+    render([...before,{name:safeAttachmentName(f.name),size:f.size}]);
+   };
+   inside.append(hint,label);
+   before.forEach((file,i)=>{
+    const omit=placeButton(`Исключить из примера №${i+1}`,'pDetail');
+    omit.setAttribute('aria-label',`${omit.textContent}: ${file.name} (${file.size} Б)`);
+    omit.onclick=()=>render(before.filter((_,index)=>index!==i));
+    inside.append(omit);
+   });
+   close.onclick=()=>{
+    if(!active())return;
+    dispose();if(!live())return;
+    root.append(opener);opener.focus?.();
+   };
+   inside.onkeydown=e=>{if(e.key==='Escape'&&active()){e.preventDefault();e.stopPropagation();close.click();}};
+   inside.append(preview,close);root.replaceChildren(inside);
+   if(active())(picker.disabled?close:picker).focus?.();
+  };
+  target.listPlan={root,dispose};root.append(opener);panel.append(root);
+ }
+ function showFiles(target){
+  if(typeof fileAdapter?.create!=='function'||typeof fileAdapter.mount!=='function'||pageClosed)return;
+  try{
+   const root=document.createElement('div');
+   const live=()=>cardPanelLive(target,'files',root);
+   // Только хост с проверкой полного снимка может связать получателя.
+   // Обычная карточка не превращает индекс в AttachmentId и не читает сеть.
+   const canSave=typeof fileAdapter.createForSave==='function'&&typeof Blob==='function'&&
+    typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'&&typeof URL.revokeObjectURL==='function';
+   let activeRead=null,download=null;
+   function releaseDownload(){
+    activeRead=null;
+    if(!download)return;
+    const prior=download;download=null;
+    URL.revokeObjectURL(prior.url);prior.link.removeAttribute?.('href');prior.link.remove?.();
+   }
+   function receive(result){
+    const request=activeRead;
+    if(!request||request.blob||!live()||typeof result?.name!=='string'||
+       !Number.isSafeInteger(result.size)||result.size<0||result.size>attachmentLimit||
+       safeAttachmentName(result.name)!==safeAttachmentName(request.file.name))throw Error('Stale');
+    const blob=attachmentBlob(result,{name:result.name,size:request.file.size});
+    if(!live()||request!==activeRead)throw Error('Stale');
+    request.blob=blob;
+   }
+   const owner=canSave?fileAdapter.createForSave(target.key,target.id,target.owner,receive):
+    fileAdapter.create(target.key,target.id,target.owner);
+   if(typeof owner?.inspect!=='function'||typeof owner.revoke!=='function'||card!==target||!target.current()||pageClosed)return;
+   async function prepareSave(port,opening,index,opened){
+    if(!live()||!opened||opened.opening!==opening||!Number.isSafeInteger(index)||!opened.files[index]||activeRead)return false;
+    releaseDownload();
+    const request=activeRead={file:opened.files[index]};
+    const current=()=>activeRead===request&&live()&&activeRead===request;
+    try{
+     if(await port.read(opening,index)!==true||!request.blob||!current())return false;
+     const link=document.createElement('a');
+     link.download=safeAttachmentName(request.file.name);link.textContent=`Сохранить №${index+1}: ${link.download}`;
+     const url=URL.createObjectURL(request.blob);
+     if(!current()){URL.revokeObjectURL(url);return false;}
+     download={url,link};link.href=url;
+     link.onclick=e=>{
+      try{owner.recheck?.();}catch{releaseDownload();}
+      if(!live()||link!==download?.link||link.href!==url)e.preventDefault();
+     };
+     root.append(link);return true;
+    }catch{return false;}
+    finally{if(activeRead===request)activeRead=null;request.blob=null;}
+   }
+   function revoke(source){
+    // Хост может сменить или вернуть выбор. Старый порт закрываем в любом случае.
+    releaseDownload();live();
+    try{source.revoke();}finally{live();}
+   }
+   const guarded={
+    revoke:()=>revoke(owner),
+    async inspect(){
+     if(!live())return null;
+     const port=await owner.inspect(live);
+     if(!live()||!port)return null;
+     let opened=null;
+     const view={
+      revoke:()=>revoke(port),
+      open:async()=>{
+        if(!live())return null;
+        const data=await port.open();
+        if(!live()||!data)return null;
+        if(canSave)opened=structuredClone(data);
+        return data;
+       },
+      watch:(opening,notify)=>live()&&port.watch(opening,()=>{releaseDownload();opened=null;notify();}),
+      compare:(opening,index)=>{releaseDownload();return live()&&port.compare(opening,index);}
+     };
+     if(typeof port.read==='function')view.read=(opening,index)=>canSave?prepareSave(port,opening,index,opened):live()&&port.read(opening,index);
+     return Object.freeze(view);
+    }
+   };
+   if(typeof owner.recheck==='function')guarded.recheck=()=>live()&&owner.recheck();
+   const files=fileAdapter.mount(root,Object.freeze(guarded),owner.readConfirmed===true);
+   if(card!==target||!target.current()||pageClosed){files.revoke();return;}
+   target.files={root,files,releaseDownload};
+   panel.append(root);
+  }catch{if(card===target)clearFiles();}
+ }
+ function showFilePreview(target){
+  if(typeof previewAdapter?.mount!=='function'||typeof previewAdapter.open!=='function'||pageClosed)return;
+  try{
+   const root=document.createElement('div');
+   const live=()=>cardPanelLive(target,'preview',root);
+   const preview=previewAdapter.mount(root,()=>{
+    if(!live())return null;
+    const session=previewAdapter.open(target.key,target.id,target.owner);
+    if(!session)return null;
+    if(!live()){session.cancel();return null;}
+    const guarded={files:session.files,remove:index=>live()&&session.remove(index),
+     view:()=>live()&&session.view(),
+     cancel(){
+      // Хост может сменить или вернуть выбор. Даже отозванный сеанс нужно закрыть.
+      live();
+      try{session.cancel();}finally{live();}
+     }};
+    if(typeof session.addLocal==='function')guarded.addLocal=()=>live()&&session.addLocal();
+    return guarded;
+   });
+   if(typeof preview?.revoke!=='function')return;
+   if(card!==target||target.submitted||!sameOptionView(target)||panel.hidden||detail.hidden){preview.revoke();return;}
+   panel.append(root);target.preview={root,preview};
+  }catch{ /* Предпросмотр необязателен для карточки. */ }
+ }
+ // Сигнал не содержит новой привязки и не разрешает перечитать данные.
+ // Убираем временные результаты, но не удаляем введённый пользователем текст.
+ function bindingRevoked(){
+  if(pageClosed||!card)return;
+  card.revokeExport?.();
+  clearCardPanels();
+ }
+ function clearCardPanels(){
+  if(card?.content){const item=card.content;card.content=null;item.dispose();}
+  if(card?.listPlan){
+   const {root,dispose}=card.listPlan;
+   card.listPlan=null;dispose();root.remove?.();
+  }
+  if(card?.preview){
+   const {root,preview}=card.preview;
+   card.preview=null;
+   root.remove();
+   try{preview.revoke();}catch{ /* Сброс карточки продолжается. */ }
+  }
+  if(card?.format){
+   const {root,result,owner}=card.format;
+   card.format=null;
+   result.textContent='';root.replaceChildren();root.remove();
+   try{owner.revoke();}catch{ /* Сброс карточки продолжается. */ }
+  }
+  clearFiles();
+ }
+ function clearFiles(){
+  if(!card?.files)return;
+  const {root,files,releaseDownload}=card.files;
+  card.files=null;releaseDownload?.();
+  root.remove();
+  try{files.revoke();}catch{ /* Отказ адаптера не блокирует сброс карточки. */ }
+ }
  function clear(all=true){
+  clearCardPanels();
   clearEditLookup();
   clearMoveLookup();
   dismiss();
@@ -3007,10 +3467,29 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     const n=v.reminderMinutes,beforeReminder=v.reminderSet===false?'off':
      v.reminderSet===true&&Number.isInteger(n)&&n>=0&&n<=20100?String(n):null;
     const reminder=beforeReminder!==null?reminderLabel(beforeReminder):v.reminderSet===true?'включено (интервал неизвестен)':'нет данных';
-    detail.textContent=`Ящик: ${v.owner} · Тема: ${v.subject||'Без темы'} · ${when} · Место: ${v.location||'—'} · Занятость: ${labelOf(busyLabel,v.busy)} · Конфиденциальность: ${labelOf(sensLabel,v.sensitivity)} · Категории: ${categories} · Напоминание: ${reminder}`;
-    const files=v.attachmentInfo?.files.map(({name,size})=>`${name} (${size} байт)`);
-    if(v.attachmentInfo?.partial)files.push('список неполный');
-    detail.textContent+=' · Вложения: '+(files?files.join(', ')||'нет':'нет данных');
+    detail.textContent=`Ящик: ${v.owner} · Тема: ${v.subject||'Без темы'} · ${when} · Место: ${v.location||'—'} · Занятость: ${labelOf(busyLabel,v.busy)} · Конфиденциальность: ${labelOf(sensLabel,v.sensitivity)} · Категории: ${categories}`;
+    const knownFiles=v.attachmentInfo?.files;
+    if(knownFiles?.length){
+     const total=knownFiles.reduce((sum,file)=>sum+file.size,0);
+     const label=v.attachmentInfo.partial?'Только известные файлы':'Файлов';
+     detail.textContent+=` · ${label}: ${knownFiles.length}, общий размер: ${total} байт`;
+    }
+    detail.textContent+=` · Напоминание: ${reminder}`;
+    if(knownFiles?.length){
+     function fileLabel(name){
+      const normalized=name.normalize('NFKC');
+      const clean=normalized.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'');
+      // Косая черта в буквальном закрывающем теге не обозначает путь.
+      if(clean===normalized&&!/[\\/]/.test(clean.replace(/<\/[\w-]+>/g,'')))return name;
+      const leaf=clean.split(/[\\/]/).pop();
+      return leaf.replace(/[<>:"|?*]/g,'_').trim().replace(/^[. ]+|[. ]+$/g,'')||'вложение';
+     }
+     const lines=knownFiles.map(({name,size},i)=>`${i+1}. ${fileLabel(name)} (${size} байт)`);
+     if(v.attachmentInfo.partial)lines.push('список неполный');
+     detail.textContent+=' · Вложения:\n'+lines.join('\n');
+    }else{
+     detail.textContent+=' · Вложения: '+(v.attachmentInfo?.partial?'список неполный':knownFiles?'нет':'нет данных');
+    }
     if(typeof v.description==='string')detail.textContent+=`\nОписание: ${v.description||'нет'}`;
     detail.hidden=false;status.textContent='Личное событие проверено по данным Exchange. Только просмотр.';
     showSubject(v,key,id,current);
@@ -3038,6 +3517,11 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
     card.days=showDays(v,card);
     card.descriptionDraft=showDescription(v.description,card);
     card.moveBound=moveCardBinding(card);
+    showFiles(card);
+    showDescriptionFormat(card);
+    showFilePreview(card);
+    showListPlan(card,v.attachmentInfo);
+    contentPanel(card,v.attachmentInfo,v.description);
    }
   }catch{
    if(!current())return;
@@ -3055,7 +3539,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   return navigate('Изменить выбор записи',()=>{select.value=id;clear(false);});
  };
  function checkDescriptionOwner(){
-  if(card&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())clearPrevious();
+  if(card&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase()){clearCardPanels();clearPrevious();}
   if(editLookup&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())clearEditLookup(editUnavailable);
   if(moveLookup&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())clearMoveLookup(moveUnavailable);
   if(card?.descriptionDraft&&personalMail.get(card.key)?.toLowerCase()!==card.owner.toLowerCase())card.descriptionDraft.clear();
@@ -3222,7 +3706,7 @@ function bindPersonalBrowser(editor=personalSubjectEditor(),deleteEditor=persona
   return ()=>!!description===descriptionDirty()&&!!joint===scheduleDirty()&&!!text===!!fieldChanges()&&(!text||text())&&
    (!description||description())&&(!joint||joint());
  }
- return {clear,sync,listPublished,syncOptionResets,checkDescriptionOwner,descriptionDirty,editsDirty,cardDirty,switchSnapshot,get scheduleReview(){return !!schedule?.reviewing;},refreshWriteMode:()=>{
+ return {clear,sync,listPublished,syncOptionResets,checkDescriptionOwner,descriptionDirty,editsDirty,cardDirty,switchSnapshot,bindingRevoked,get scheduleReview(){return !!schedule?.reviewing;},refreshWriteMode:()=>{
   if(meetingWritesBlocked()){clearPrevious();clearEditLookup(editUnavailable);clearMoveLookup(moveUnavailable);}
   refreshSubject?.();refreshPlace?.();refreshTime?.();
   if(deleteStart)sync();else syncReconcile();
@@ -3253,6 +3737,9 @@ function personalRecoveryFields(){
   ['busy',['Занятость','personalBusyReconcile','Сверка занятости недоступна.']],
   ['reminder',['Напоминание','personalReminderReconcile','Сверка напоминания недоступна.']],
   ['sensitivity',['Конфиденциальность','personalSensitivityReconcile','Сверка конфиденциальности недоступна.']],
+  ['fileAdd',['Добавление файла','contentReconcile','Сверка файлов недоступна.']],
+  ['fileRemove',['Удаление файла','contentReconcile','Сверка файлов недоступна.']],
+  ['bodyText',['Текст описания','contentReconcile','Сверка текста недоступна.']],
   ['categories',['Категории','personalCategoriesReconcile','Сверка категорий недоступна.']]
  ]);
 }
@@ -3434,7 +3921,55 @@ function matchesSelector(owner,calendars){
  }
  return found;
 }
+function bindSharedCalendars(){
+ if(typeof SharedPeriodPage==='undefined')return;
+ const toggle=$('sharedToggle'),region=$('sharedRegion'),root=$('sharedRoot');
+ if(!toggle||!region||!root?.ownerDocument)return;
+ // Отдельное значение: change у owner предшествует подтверждению и проверке ящика.
+ const mailbox=document.createElement('input');
+ const screen=SharedPeriodPage.mount(root,api,mailbox);
+ function hidePanel(){
+  if(region.hidden)return;
+  const restore=region.contains(document.activeElement);
+  screen.close();
+  mailbox.value='';
+  region.hidden=true;
+  toggle.setAttribute('aria-expanded','false');
+  if(restore){
+   if(busy)pendingSharedFocus=toggle;
+   else toggle.focus();
+  }
+ }
+ toggle.onclick=()=>{
+  if(!region.hidden)return hidePanel();
+  if(busy)return;
+  const key=bound?.split('|')[0];
+  if(!key||key!==ownerKey()||!selectorMail.get(key)){
+   tell('Сначала выберите рабочий почтовый ящик.');$('owner').focus();return;
+  }
+  mailbox.value=key;
+  region.hidden=false;
+  toggle.setAttribute('aria-expanded','true');
+  const mode=root.children[0];
+  (mode.disabled?region:mode).focus();
+  if(!region.hidden&&mailbox.value===key)return screen.refresh();
+ };
+ region.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();hidePanel();}
+ });
+ // Одно уведомление на страницу. Закрытие окна пользователем — не отзыв привязки.
+ function close(){
+  try{personalBrowser?.bindingRevoked();}finally{
+   try{$('orgDetail')?.querySelector?.('.series-actions')?.dispatchEvent?.(new Event('ews-binding-revoked'));}finally{hidePanel();}
+  }
+ }
+ api.onBindingsChanged?.addListener?.(close);
+ if(typeof window!=='undefined')window.addEventListener('pagehide',close);
+ return hidePanel;
+}
+const closeSharedCalendars=bindSharedCalendars();
 async function switchTo(owner,mode,recheckMode=false,confirmed){
+ closeSharedCalendars?.();
  const checkCard=confirmed?.checkCard;
  // До успешной проверки нового ящика обзор принадлежит прежней карточке.
  const deferClear=checkCard||personalBrowser?.scheduleReview;
@@ -4009,7 +4544,7 @@ $('personalForm').onsubmit=e=>{
   if(!current())return;
   review(preview);
   if(preview.kind==='personal'){
-   if(recurrence)$('reviewText').textContent+='\n'+recurrenceSummary(recurrence,true);
+   if(recurrence)$('reviewText').textContent+='\n'+recurrenceSummary(recurrence,true)+recurrenceForecast(recurrence,preview.recurrenceDates);
    if(!appendAttachmentSummary(preview.attachments,v.attachments))return;
    personalAttachments.suspend();return preview;
   }
@@ -4043,7 +4578,7 @@ $('newForm').onsubmit=e=>{
    if(!current())return;
    review(preview,manual);
    if(preview.kind==='create'){
-    const text=$('reviewText');text.textContent+='\n'+summary;
+    const text=$('reviewText');text.textContent+='\n'+summary+recurrenceForecast(recurrence,preview.recurrenceDates);
     if(!appendAttachmentSummary(preview.attachments,v.attachments))return;
     meetingAttachments.suspend();return preview;
    }

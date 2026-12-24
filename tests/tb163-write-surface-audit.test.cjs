@@ -111,7 +111,7 @@ async function assertForwarded(version,name,target,apiSource){
 test('schema.json и getAPI: все функции классифицированы ровно один раз',()=>{
   const {functions}=schema.find(entry=>entry.namespace==='ewsReader');
   const names=functions.map(fn=>fn.name).sort();
-  const classified=[...Object.keys(publicAndDispatch),...Object.keys(dispatchGate),rosterPreview,...Object.keys(reads),...outside,'personalSubjectDiscard','personalLocationDiscard','personalTimeDiscard','personalDeleteDiscard','personalDaysDiscard','personalBusyDiscard','personalReminderDiscard','personalSensitivityDiscard','personalCategoriesDiscard','personalDetailsDiscard','personalDescriptionDiscard','personalScheduleDiscard','personalSchedulePairDiscard'].sort();
+  const classified=['contentInspect','contentRead','contentStage','contentReconcile','seriesStage','seriesReconcile','changeCommit','changeDiscard','sharedSelect','sharedList','sharedLoad','sharedCancel','sharedClose',...Object.keys(publicAndDispatch),...Object.keys(dispatchGate),rosterPreview,...Object.keys(reads),...outside,'personalSubjectDiscard','personalLocationDiscard','personalTimeDiscard','personalDeleteDiscard','personalDaysDiscard','personalBusyDiscard','personalReminderDiscard','personalSensitivityDiscard','personalCategoriesDiscard','personalDetailsDiscard','personalDescriptionDiscard','personalScheduleDiscard','personalSchedulePairDiscard'].sort();
   assert.deepEqual(names,classified);
   assert.equal(new Set(classified).size,classified.length);
   assert.deepEqual(Object.keys(setup('163.0').reader).filter(name=>name!=='onBindingsChanged').sort(),names);

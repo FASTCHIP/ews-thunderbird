@@ -9,6 +9,7 @@ var OrganizerUI=(()=>{
  const writeButtons=['orgChange','orgCancel','occPreview','occCancelPreview','rosterAdd','rosterReset','rosterManualTime','orgMasterClearLocationBtn'];
  let writeWarning='',detailWarning='',recoveryButtons=[],modeOwner=null,modeNotice='',masterEdit=null,masterPreview=null;
  let masterRoster=null,masterRosterPanel=null,listGeneration=0;
+ let masterCardAdapter=null;
  const renderWarning=()=>set('orgWarning','textContent',[writeWarning,detailWarning].filter(Boolean).join(' '));
  function writeButton(button,blocked=!!writeWarning){
   if(!button)return;
@@ -89,7 +90,7 @@ var OrganizerUI=(()=>{
  }
  function leaveMasterPreview(){
   if(!masterEdit)return;
-  clearEditNotice();
+  clearEditNotice();masterEdit.split?.invalidate();
   if(masterPreview&&!masterPreview.confirming)clearMasterPreview();
   const card=masterRoster;
   if(card&&(card.request?card.request.preview:!card.result.hidden)){
@@ -541,6 +542,10 @@ var OrganizerUI=(()=>{
      if(available(id)&&$(id).value)changes[id]=$(id).value;
     }
    }
+   // Только реальные поля этой карточки: в других режимах разделения нет.
+   for(const {node,before} of masterEdit.split?.fields||[]){
+    if(availableElement(node)&&node.value!==before)changes[node.id]=node.value;
+   }
    const card=masterRoster;
    if(card&&!masterRosterUnavailable(card)&&availableElement(masterRosterPanel)){
     for(const [name,input] of Object.entries(card.editors)){
@@ -631,7 +636,128 @@ var OrganizerUI=(()=>{
    `Чтобы ${action}, нужно отбросить несохранённые изменения встречи, включая причину отмены.`,
    occurrence?'Остаться в редакторе экземпляра':masterEdit?'Остаться в редакторе серии':'Остаться в редакторе встречи');
  }
+ let endSeries=null;
+ function lifecycle(key,d,isCurrent){
+  endSeries?.();
+  if(typeof api==='undefined'||!('seriesStage' in api)||typeof api.seriesStage!=='function'||writeWarning||!d.stamp)return;
+  const panel=$('orgDetail'),root=elem('section'),message=elem('p'),review=elem('div');
+  root.className='series-actions';root.setAttribute('aria-label','Управление сроком серии');message.setAttribute('role', 'status');
+  const date=$('occDate'),note=elem('textarea'),label=elem('label','Причина отмены (необязательно)');
+  const remaining=elem('input');remaining.id='seriesRemaining';remaining.type='number';remaining.min='1';remaining.max='366';remaining.step='1';
+  remaining.addEventListener('input',changed);
+  const nextFields=elem('fieldset'),nextTitle=elem('input'),nextPlace=elem('input'),ordinary=elem('div');
+  nextFields.append(elem('legend','Этот и следующие'));
+  for(const [input,suffix,title,initial] of [[nextTitle,'Subject','Тема новой серии',d.subject],[nextPlace,'Location','Место новой серии',d.location]]){
+   input.type='text';input.id='seriesSplit'+suffix;input.maxLength=255;input.defaultValue=input.value=initial||'';
+   const caption=elem('label',title);caption.append(input);nextFields.append(caption);
+   input.addEventListener('input',()=>{reviseSeriesEdit();changed();});
+  }
+  nextFields.append(elem('p','Выберите исходную дату в разделе выше. Новая серия унаследует адресатов, обычные файлы и часовой пояс. Если у серии нет даты окончания, новая часть также будет бессрочной. При одинаковых адресатах можно сохранить связь с серией, в том числе с разными файлами и текстом HTML или RTF. Каждый шаг требует подтверждения. До сверки файлов уведомление не отправляется.'));
+  note.maxLength=4000;note.rows=2;label.append(note);
+  let working=false,current=null,gen=0;
+  const editor=masterEdit;
+  if(editor&&d.canChange)editor.split={fields:[nextTitle,nextPlace].map(node=>({node,before:node.value})),invalidate:changed};
+  function clear(){
+   const old=current;current=null;gen++;review.replaceChildren();if(old)api.changeDiscard(old.token).catch(()=>{});
+  }
+  function changed(){
+   if(current){clear();message.textContent='Условия изменились. Подготовьте новый обзор.';}
+   else gen++; // даже A → B → A в ожидании ответа отменяет запрос обзора
+  }
+  function dispose(){
+   if(editor?.split?.invalidate===changed)delete editor.split;
+   clear();date?.removeEventListener?.('input',changed);note.value='';root.replaceChildren();root.remove?.();if(endSeries===dispose)endSeries=null;
+  }
+  root.addEventListener('ews-binding-revoked',dispose,{once:true});
+  endSeries=dispose;date?.addEventListener('input',changed);note.addEventListener('input',changed);
+  const live=()=>endSeries===dispose&&isCurrent()&&!document.hidden&&root.isConnected&&!root.closest('[hidden]')&&
+   !writeWarning&&!$('writeWarning')?.textContent&&!(typeof busy!=='undefined'&&busy)&&!(typeof pending!=='undefined'&&pending);
+  function button(title,where,run){
+   const node=elem('button',title);node.type='button';where.append(node);
+   node.addEventListener('click',async()=>{
+    if(working||!live()||!root.contains(node)||node.disabled||node.closest('[hidden]'))return;
+    node.disabled=true;working=true;
+    try{await run(node);}catch{if(live())message.textContent='Не удалось подтвердить результат. Не отправляйте повторно.';}
+    finally{working=false;if(node.isConnected)node.disabled=false;}
+   });return node;
+  }
+  const report=res=>{
+   if(!live())return;
+   if(res?.status==='stepReady'||res?.status==='uncertain')ordinary.hidden=true;
+   if(['verified','matches','stepReady','uncertain'].includes(res?.status))resume.hidden=res.status!=='stepReady';
+   message.textContent=({stepReady:'Часть разделения проверена. Операция ещё не закончена. Выберите «Проверить следующий шаг». Автоматической отправки нет.',verified:'Изменение серии подтверждено чтением. Обновите календарь.',matches:'Состояние совпадает. Повторной отправки не было.',
+    uncertain:'Результат не подтверждён. Не повторяйте отправку. Используйте сверку.',none:'Незавершённых операций нет.'})[res?.status]||
+    'Операция недоступна. Проверьте права, версию, получателей и исключения. Для завершения выберите исходную дату не первой встречи.';
+  };
+  async function stage(kind){
+   clear();const serial=gen,cancel=kind==='cancelAll',resize=kind==='remaining',input=cancel?note:date;
+   const separate=kind==='splitIsolated',split=kind==='split'||separate,follow=kind==='splitNext';
+   const readValue=()=>split?JSON.stringify({date:date.value,subject:nextTitle.value,location:nextPlace.value}):
+    follow?'':resize?input.value+':'+remaining.value:input.value;
+   if(!split&&!follow&&!ordinary.hidden&&(nextTitle.value!==nextTitle.defaultValue||nextPlace.value!==nextPlace.defaultValue)){
+    message.textContent='Сначала завершите изменения новой части или верните исходные тему и место.';return;
+   }
+   if(split&&(!date.value||!nextTitle.value.trim())){message.textContent='Нужны исходная дата и тема новой серии.';return;}
+   const value=readValue();
+   if(resize&&(!remaining.value||!remaining.validity.valid)){message.textContent='Введите целое число встреч от 1 до 366.';return;}
+   const check=()=>live()&&value===readValue()&&serial===gen&&(!resize||root.contains(remaining))&&(!split||root.contains(nextTitle)&&root.contains(nextPlace)&&!nextFields.closest('[hidden]'))&&(!follow||!resume.hidden);
+   message.textContent='Проверяем права, правило и адресатов…';
+   const view=await api.seriesStage(key,d.id,d.stamp,kind,value);
+   if(!check()){if(view?.token)await api.changeDiscard(view.token);return;}
+   if(view?.status!=='review'){
+    if(split||follow){message.textContent=follow?'Сверьте все части. Если версия, роли или исключения изменились, продолжать нельзя. Не повторяйте отправку.':
+     separate?'Отдельные встречи недоступны. Проверьте дату, права, зону, адресатов, форматы и привязку файлов. Если остались только исключения, оставьте исходные тему и место.':
+     'Для одной новой серии нужны одинаковые адресаты, проверенные даты и обычные файлы без встроенных частей. При различиях выберите «Разделить с отдельными встречами».';return;}
+    return report(view);
+   }
+   const caption=follow?view.summary.split('\n')[0]:separate?'Создать первую часть':split?'Создать новую часть':cancel?'Подтвердить отмену всей серии':resize?'Подтвердить число встреч':'Подтвердить завершение серии';
+   if(follow&&!['Перенести экземпляр','Применить пропуск','Удалить файл экземпляра','Добавить файл экземпляра','Уведомить о файлах экземпляра','Создать следующий диапазон','Создать отдельную встречу','Завершить исходную серию'].includes(caption)){
+    await api.changeDiscard(view.token);message.textContent='Неизвестный шаг. Отправки не было.';return;
+   }
+   current=view;const summary=elem('pre',view.summary);review.append(summary);message.textContent='Проверьте область изменения и всех получателей.';
+   const back=button(follow?'Отложить этот шаг':'Оставить серию',review,()=>{clear();message.textContent=follow?'Шаг не отправлен. Уже внесённые изменения сохранены.':'Серия не изменена.';});
+   button(caption,review,async node=>{
+    if(!check()||current!==view||node.parentNode!==review||!review.contains(summary)||summary.closest('[hidden]')||summary.textContent!==view.summary){clear();return;}
+    current=null;clear();message.textContent='Отправляем и сверяем…';report(await api.changeCommit(view.token));
+   });back.focus();
+  }
+  root.append(elem('h3','Управление серией'),elem('p','Укажите исходную дату экземпляра в часовом поясе серии. При переносах или пропусках нельзя менять длину или отменять весь ряд. Для разделения даты проверяются отдельно.'));
+  if(d.canChange){
+   button('Завершить перед выбранной датой',ordinary,()=>stage('endBefore'));
+   const future=elem('label','Сколько встреч оставить с выбранной даты, включая её (1–366)');
+   future.append(remaining);ordinary.append(future);
+   button('Проверить новое число встреч',ordinary,()=>stage('remaining'));
+   button('Разделить: этот и следующие',nextFields,()=>stage('split'));
+   nextFields.append(elem('p','Если отличаются участники или есть встроенные изображения, создайте отдельные встречи. Обычные даты останутся в непересекающихся диапазонах. Изменённые встречи потеряют связь с серией. На пропуски приглашений не будет.'));
+   button('Разделить с отдельными встречами',nextFields,()=>stage('splitIsolated'));ordinary.append(nextFields);
+  }
+  if(d.canCancel){ordinary.append(label);button('Проверить отмену всей серии',ordinary,()=>stage('cancelAll'));}
+  root.append(ordinary);
+  const resume=button('Проверить следующий шаг',root,()=>stage('splitNext'));resume.hidden=!d.splitReady;
+  if(d.splitPending)message.textContent=d.splitReady?'Разделение начато. Проверьте следующий шаг.':'Разделение не завершено. Сначала сверьте обе части серии.';
+  button('Сверить состояние серии',root,async()=>{clear();report(await api.seriesReconcile(key,d.id));});
+  root.append(message,review);panel.append(root);
+ }
+ let calendarExpansion=null;
+ function clearExceptionDates(){
+  const old=calendarExpansion;calendarExpansion=null;
+  if(!old)return;
+  old.body.textContent='';old.box.open=false;old.box.hidden=true;
+  old.box.replaceChildren();old.box.remove?.();
+ }
+ function showExceptionDates(d){
+  clearExceptionDates();
+  const parent=$('orgDetail'),text=d.exceptionAllUtc;
+  if(!parent?.append||!d.exceptionSummaryUtc||typeof text!=='string'||!text.trim()||text.length>12000)return;
+  const box=elem('details'),body=elem('pre',text);
+  box.className='series-exceptions-all';
+  box.setAttribute('aria-label','Все даты исключений');
+  if(body.style){body.style.whiteSpace='pre-wrap';body.style.overflowWrap='anywhere';}
+  box.append(elem('summary','Показать все переносы и пропуски (UTC)'),body);
+  calendarExpansion={box,body};parent.append(box);
+ }
  function reset(result=''){
+  endSeries?.();clearExceptionDates();
   clearEditNotice();
   leaveOccurrencePreview();
   occEdit=null;
@@ -639,7 +765,10 @@ var OrganizerUI=(()=>{
   initialEdit=lastEdit=null;
   for(const id of singleFields)set(id,'value','');
   if(closeSingleReview())say('');
-  openGeneration++;active=null;resetMasterEdit(result);resetMasterRoster();RosterUI.clear();PlannerUI.setEdit(null);for(const id of ['orgDetail','orgEdit','orgCancelBox']){const el=$(id);if(el)el.hidden=true;}set('orgRoster','hidden',false);const cancel=$('orgCancelBox'),reason=$('orgReason');if(cancel)cancel.open=false;if(reason)reason.value='';detailWarning='';renderWarning();set('orgAbout','textContent','');set('occMessage','textContent','');showOccFutureNotice(false);$('orgRoster')?.tBodies?.[0]?.replaceChildren();}
+  openGeneration++;active=null;
+  masterCardAdapter?.revoke();
+  if(typeof revokeOrganizerMasterCard==='function')revokeOrganizerMasterCard();
+  resetMasterEdit(result);resetMasterRoster();RosterUI.clear();PlannerUI.setEdit(null);for(const id of ['orgDetail','orgEdit','orgCancelBox']){const el=$(id);if(el)el.hidden=true;}set('orgRoster','hidden',false);const cancel=$('orgCancelBox'),reason=$('orgReason');if(cancel)cancel.open=false;if(reason)reason.value='';detailWarning='';renderWarning();set('orgAbout','textContent','');set('occMessage','textContent','');showOccFutureNotice(false);$('orgRoster')?.tBodies?.[0]?.replaceChildren();}
  function selectMeeting(select){
   const row=select?.selectedOptions?.[0]?.dataset;
   const explicit=!occEdit&&isSeriesRow(row)?$('occDate')?.value:'';
@@ -715,6 +844,23 @@ var OrganizerUI=(()=>{
   }
   for(const p of r.pending){
    if(!p)continue;
+   if(p.kind==='split'){
+    const box=elem('p','Не завершено разделение серии. '),btn=elem('button','Сверить разделение без отправки');btn.type='button';
+    bindRecovery(box,btn,async stillCurrent=>{
+     const reply=await api.seriesReconcile(k,p.id);
+     if(stillCurrent())return reloadAndReport(reply?.status==='matches'?'Все части серии подтверждены. Повтора не было.':
+      reply?.status==='stepReady'?'Шаг подтверждён. Откройте исходную серию для следующего шага.':'Разделение не подтверждено. Не повторяйте отправку.');
+    });continue;
+   }
+   if(p.kind==='endBefore'||p.kind==='cancelAll'||p.kind==='remaining'){
+    const box=elem('p',(p.kind==='cancelAll'?'Отмена всей серии':p.kind==='remaining'?'Изменение числа встреч':'Досрочное завершение серии')+' — результат неизвестен. ');
+    const btn=elem('button','Сверить серию без повторной отправки');btn.type='button';
+    bindRecovery(box,btn,async stillCurrent=>{
+     const reply=await api.seriesReconcile(k,p.id);
+     if(stillCurrent())return reloadAndReport(reply?.status==='matches'?'Состояние серии совпадает. Повторной отправки не было.':
+      'Изменение серии не подтверждено. Проверьте календарь и «Отправленные». Не повторяйте отправку.');
+    });continue;
+   }
    const rosterChange=p.kind==='masterRosterChange',master=rosterChange||p.kind==='masterChange';
    const scope=rosterChange?'состава участников всей серии':'всей серии';
    const title=p.title?' «'+p.title+'»':'',date=p.start?new Date(p.start).toLocaleString():'';
@@ -783,6 +929,9 @@ var OrganizerUI=(()=>{
  const positions={First:'1-й',Second:'2-й',Third:'3-й',Fourth:'4-й',Last:'последний'};
  function showSeries(d){
   const r=d.recurrence,b=r.range,e=d.exceptions;
+ // Старые карточки передают только численные счётчики.
+ const modified=d.exceptionLists?.modified===false?'неизвестно':e.modified;
+ const deleted=d.exceptionLists?.deleted===false?'неизвестно':e.deleted;
   const step={Daily:'дн.',Weekly:'нед.',AbsoluteMonthly:'мес.',RelativeMonthly:'мес.',AbsoluteYearly:'г.',RelativeYearly:'г.'}[r.type];
   const pattern=[`интервал ${r.interval} ${step}`];
   if(r.days)pattern.push((r.index?positions[r.index]+' день: ':'')+r.days.map(day=>weekdays[day]).join(', '));
@@ -794,7 +943,10 @@ var OrganizerUI=(()=>{
   // а в режиме чтения (включая TB163) остаётся только просмотр.
   const lines=['Мастер серии'+(d.canChange===true&&!writeWarning?' — изменение темы и места':' — только чтение'),`Тема: ${d.subject}`,`Организатор: ${d.owner}`,`${d.startLocal} — ${d.endLocal} (${d.startTz})`,
    `Место: ${d.location||'не указано'}`,'Повтор: '+pattern.join('; '),'Границы: '+bounds,
-   e.modified||e.deleted?`Исключения: изменённых: ${e.modified}, удалённых: ${e.deleted}`:'Исключений нет'];
+   modified||deleted?`Исключения: изменённых: ${modified}, удалённых: ${deleted}`:'Исключений нет'];
+  if(typeof d.exceptionSummaryUtc==='string'&&d.exceptionSummaryUtc.trim()){
+   lines.push('Время исключений (UTC):',d.exceptionSummaryUtc);
+  }
   if(Array.isArray(d.exceptionLines)&&d.exceptionLines.length){
    let zone;
    try{zone=Intl.DateTimeFormat().resolvedOptions().timeZone;}catch{}
@@ -804,6 +956,7 @@ var OrganizerUI=(()=>{
   if(d.roster.resources.length)lines.push('Ресурсы: '+d.roster.resources.join(', '));
   for(const id of ['orgSubject','orgLocation','orgStart','orgEnd'])set(id,'value','');
   set('orgRoster','hidden',true);set('orgAbout','textContent',lines.join('\n'));
+  showExceptionDates(d);
   detailWarning='Состав серии может быть неполным. Это не список рассылки.';renderWarning();set('orgDetail','hidden',false);
  }
  function showSeriesCard(key,d,isCurrent){
@@ -811,6 +964,7 @@ var OrganizerUI=(()=>{
   if(masterEdit)resetMasterEdit();
   set('occBox','open',true);showOccFutureNotice(true);
   showMasterEdit(key,d,isCurrent);
+  lifecycle(key,d,isCurrent);
   return showMasterRoster(key,d,isCurrent);
  }
  function allDayDates(days){
@@ -833,7 +987,7 @@ var OrganizerUI=(()=>{
   let d;
   try{
    const mode=updateWriteMode(isCurrent);if(mode&&!await mode)return;
-   d=await api.orgInspect(k,id);
+   d=await (masterCardAdapter??api).orgInspect(k,id);
   }catch(e){if(!isCurrent())return;throw e;}
   if(!isCurrent())return;
   if(d.kind==='seriesReadOnly'){showSeriesCard(k,d,isCurrent);return;}
@@ -995,7 +1149,12 @@ var OrganizerUI=(()=>{
    }
   };
  }
- function bind(){const select=$('orgEvent'),warning=$('orgWarning'),detail=$('orgDetail');
+ function revokeMasterCard(){masterCardAdapter?.revoke();}
+ function bind(adapter=null){const select=$('orgEvent'),warning=$('orgWarning'),detail=$('orgDetail');
+  if(masterCardAdapter!==adapter)revokeMasterCard();
+  masterCardAdapter=adapter;
+  if(adapter&&typeof window!=='undefined')window.addEventListener('pagehide',revokeMasterCard);
+  if(typeof window!=='undefined')window.addEventListener?.('pagehide',()=>{endSeries?.();clearExceptionDates();});
   const occurrenceChanged=()=>{reviseOccurrence();leaveOccurrencePreview();};
   for(const id of occFields)for(const event of ['input','change'])$(id)?.addEventListener?.(event,occurrenceChanged);
   // Причина должна быть видна и до открытия карточки встречи.

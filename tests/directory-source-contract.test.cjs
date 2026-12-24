@@ -315,7 +315,7 @@ scenarios.set(restrictedScenario,async options=>{
   }
   assertUnchanged(s,b,before);
 });
-scenarios.set('Схема: необязательный строковый source и точный набор из 106 функций',()=>{
+scenarios.set('Схема: необязательный строковый source и точный набор из 119 функций',()=>{
   const functions=schema.find(ns=>ns.namespace==='ewsReader').functions;
   const expected=new Set([
     'start','inspect','clearCache','localInventory','forgetLocal','forgetOrphan','configure','refresh','signIn',
@@ -324,8 +324,9 @@ scenarios.set('Схема: необязательный строковый sourc
     'roomSearch','availability','plannedCreate','orgList','orgInspect','orgMasterPreview','orgMasterRosterPreview',
     'orgMasterConfirm','orgProposalPreview',
     'orgRecover','orgPreview','occPreview','occCancelPreview','occRecover','occPending',
+    'contentInspect','contentRead','contentStage','contentReconcile','seriesStage','seriesReconcile','changeCommit','changeDiscard','sharedSelect','sharedList','sharedLoad','sharedCancel','sharedClose',
   ]);
-  assert.equal(functions.length,106);
+  assert.equal(functions.length,119);
   assert.deepEqual(new Set(functions.map(fn=>fn.name)),expected);
   const fn=functions.find(entry=>entry.name==='directorySearch');
   assert.equal(fn.async,true);

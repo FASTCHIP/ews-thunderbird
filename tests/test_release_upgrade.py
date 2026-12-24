@@ -68,8 +68,12 @@ class TestSuccessors(unittest.TestCase):
         require('0.7.0', 'roster')
 
     def test_071_successor_candidate(self):
-        self.assertEqual(successors('0.7.1'), ['candidate'])
+        self.assertEqual(successors('0.7.1'), ['0.8.2', 'candidate'])
         require('0.7.1', 'roster')
+
+    def test_082_successor_candidate(self):
+        self.assertEqual(successors('0.8.2'), ['candidate'])
+        require('0.8.2', 'roster')
 
     def test_tb158_no_successors(self):
         self.assertEqual(successors('0.6.3-tb158'), [])
@@ -98,6 +102,9 @@ class TestValidateUpgrade(unittest.TestCase):
         validate_upgrade('0.6.8', '0.6.9')
         validate_upgrade('0.6.9', '0.7.0')
         validate_upgrade('0.7.0', '0.7.1')
+        validate_upgrade('0.7.1', '0.8.2')
+        with self.assertRaises(BaselineError):
+            validate_upgrade('0.7.0', '0.8.2')
         with self.assertRaises(BaselineError):
             validate_upgrade('0.6.9', '0.7.1')
 
@@ -214,9 +221,9 @@ class TestCheckAll(unittest.TestCase):
 
 
 class TestCLI(unittest.TestCase):
-    def test_071_roster_previous_cli(self):
+    def test_082_roster_previous_cli(self):
         cli = [sys.executable, '-B', str(ROOT/'tests/xpi_live.py'), '--roster', '--previous-release']
-        for previous, expected in [('0.7.0', 0), ('0.7.1', 2), ('0.5.0', 2), ('0.6.3-tb158', 2)]:
+        for previous, expected in [('0.7.0', 0), ('0.7.1', 0), ('0.8.2', 2), ('0.5.0', 2), ('0.6.3-tb158', 2)]:
             with self.subTest(previous=previous):
                 result = subprocess.run(cli + [previous, '--help'], cwd=ROOT, capture_output=True)
                 self.assertEqual(result.returncode, expected, result.stderr)

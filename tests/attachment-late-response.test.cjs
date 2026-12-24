@@ -20,7 +20,7 @@ async function harness(kind='calendar'){
   get isConnected(){return this===root||!!this.parent?.isConnected;},
   get textContent(){return this.text;},set textContent(text){this.text=text;if(id==='replyAttachmentsStatus'&&text)announcements.push(text);},
   contains(n){return this===n||this.children.some(child=>child.contains(n));},
-  closest(){return this.tag==='button'||this.tag==='a'?this:this.parent?.closest();},
+  closest(selector){return selector.split(',').some(s=>s===this.tag||s==='#'+this.id)?this:this.parent?.closest(selector);},
   setAttribute(name,value){this.attrs[name]=value;},removeAttribute(name){delete this.attrs[name];},
   append(...nodes){for(const item of nodes){item.parent=this;this.children.push(item);}},
   replaceChildren(...nodes){for(const item of [...this.children])item.remove();this.append(...nodes);},

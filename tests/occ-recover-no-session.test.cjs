@@ -157,7 +157,7 @@ test('после снятия блокировки нужны новый ток�
   h.effects(beforeFresh,{ops:previewReads});
   const beforeSend=h.mark();
   assert.deepEqual({...await h.ctl.confirm(fresh.token)},{accepted:true,verified:true,duplicate:false});
-  const [pending]=h.effects(beforeSend,{ops:[...stateReads,'UpdateItem','GetItem'],post:1,read:5,save:3,refresh:1});
+  const [pending]=h.effects(beforeSend,{ops:[...stateReads,'GetItem','GetItem','UpdateItem','GetItem'],post:1,read:5,save:3,refresh:1});
   const {at}=pending[h.alias];
   assert.ok(Number.isFinite(at));
   assert.deepEqual(pending,{[h.alias]:{...h.foreign(),at,session:h.ctl.session}});

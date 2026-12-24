@@ -81,9 +81,11 @@ function fixture(blocks,{dateLists='wire',omitLines=false,noZone=false}={}){
    return parsed;
   }};
  }
- let card;
+ let card,summaryUtc;
  env.api={async orgInspect(...args){
   card=await ctl.orgInspect(...args);
+  // Моделируем только поле ответа родителя на границе формы.
+  if(summaryUtc!==undefined)card={...card,exceptionSummaryUtc:summaryUtc};
   if(noZone)vm.runInContext('Intl.DateTimeFormat.prototype.resolvedOptions=()=>({})',env);
   if(!omitLines)return card;
   const view={...card};
@@ -92,7 +94,8 @@ function fixture(blocks,{dateLists='wire',omitLines=false,noZone=false}={}){
  }};
  $('owner').value=key;
  $('orgEvent').value=id;
- return {wire:()=>plain(env.MeetingWire.series(parser(),series)),async open(){
+ return {wire:()=>plain(env.MeetingWire.series(parser(),series)),async open(summary){
+  summaryUtc=summary;
   await env.OrganizerUI.open();
   assert.equal($('orgDetail').hidden,false);
   return {card:plain(card),lines:$('orgAbout').textContent.split('\n')};
@@ -108,6 +111,23 @@ function cardLines(summary,...dates){
 }
 const noon=day=>`2030-07-${day}T12:00:00Z`;
 const normalized=days=>days.map(day=>`2030-07-${day}T12:00:00.000Z`);
+
+test('форма без mount: перенос и пропуск в UTC отдельно от местных дат, без следов в следующей карточке',async()=>{
+ const h=fixture([
+  changedBlock([modified(field('OriginalStart',start),field('Start',end))]),
+  cancelledBlock([deleted(field('Start','2030-07-07T22:00:00Z'))])
+ ]);
+ const pair='Перенос: 01.07.2030 00:00 → 01.07.2030 01:00';
+ const skip='Пропуск: 07.07.2030 22:00';
+ const legacy=cardLines('Исключения: изменённых: 1, удалённых: 1',
+  'Изменённые экземпляры: 01.07.2030','Отменённые экземпляры: 08.07.2030');
+ const expected=legacy.slice();
+ expected.splice(expected.indexOf('Даты исключений — часовой пояс компьютера: Europe/Moscow'),0,
+  'Время исключений (UTC):',pair,skip);
+ assert.deepEqual((await h.open(pair+'\n'+skip)).lines,expected);
+ assert.deepEqual((await h.open()).lines,legacy);
+ for(const empty of ['', '  ', null, [pair]])assert.deepEqual((await h.open(empty)).lines,legacy);
+});
 
 test('смешанные исключения: счётчики по записям, остаток по разобранным датам',async()=>{
  const changed=['08','01','05','03','02','06','07'],cancelled=['18','11','15','13','12','16'];
@@ -145,14 +165,15 @@ test('интервал в startTz, даты исключений в зоне м�
 });
 
 for(const [label,blocks] of [['пустые списки',[changedBlock([]),cancelledBlock([])]],['нет полей списков',[]]]){
- test(`нет исключений: ${label}`,async()=>{
+ test(`нет дат исключений: ${label}`,async()=>{
   const h=fixture(blocks),wire=h.wire();
   assert.deepEqual(wire.exceptions,{modified:0,deleted:0});
   assert.deepEqual(wire.modifiedDates,[]);
   assert.deepEqual(wire.deletedDates,[]);
   const {card,lines}=await h.open();
   assert.deepEqual(card.exceptionLines,[]);
-  assert.deepEqual(lines,cardLines('Исключений нет'));
+  assert.deepEqual(card.exceptionLists,{modified:blocks.length>0,deleted:blocks.length>0});
+  assert.deepEqual(lines,cardLines(blocks.length?'Исключений нет':'Исключения: изменённых: неизвестно, удалённых: неизвестно'));
  });
 }
 

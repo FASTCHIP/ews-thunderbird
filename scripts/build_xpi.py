@@ -4,8 +4,13 @@ from zipfile import ZipFile,ZipInfo,ZIP_DEFLATED
 import argparse,hashlib,json,re,sys,unicodedata
 from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parents[1]
-HELPERS=('zones.js', 'core.js', 'meeting-wire.js', 'recurrence.js', 'planner-wire.js', 'meeting-controller.js', 'roster-wire.js', 'organizer-wire.js', 'organizer-controller.js', 'occurrence-controller.js')
-FILES=('UNICODE-LICENSE.txt', 'api.js', 'background.js', 'manifest.json', 'meetings.css', 'meetings.html', 'meetings.js', 'meetings.svg', 'planner-ui.js', 'organizer-ui.js', 'roster-ui.js', 'options.css', 'options.html', 'options.js', 'schema.json', 'site.json', 'zones.js')
+HELPERS=('zones.js', 'core.js',
+ 'personal-file-query.js', 'personal-file-metadata.js', 'personal-file-response.js', 'personal-file-check.js', 'personal-file-recheck.js',
+ 'shared-folder-query.js', 'shared-folder-response.js', 'shared-folder-guard.js', 'shared-range.js', 'shared-calendar-response.js', 'shared-calendar-union.js', 'shared-calendar-query.js', 'shared-calendar-read.js', 'shared-period-action.js', 'shared-period-boundary.js', 'shared-compare-action.js', 'shared-compare-boundary.js', 'shared-period-port.js', 'shared-period-host.js', 'shared-period-context.js', 'meeting-wire.js',
+ 'personal-file-read.js', 'personal-file-choice.js', 'personal-file-session.js', 'personal-file-preview.js',
+ 'personal-description-risk.js', 'personal-description-summary.js', 'personal-description-owner.js',
+ 'recurrence.js', 'recurrence-exceptions.js', 'recurrence-master-view.js', 'recurrence-master-card.js', 'recurrence-master-port.js', 'planner-wire.js', 'meeting-controller.js', 'roster-wire.js', 'organizer-wire.js', 'organizer-controller.js', 'occurrence-controller.js', 'item-actions.js')
+FILES=('UNICODE-LICENSE.txt', 'api.js', 'background.js', 'manifest.json', 'meetings.css', 'meetings.html', 'meetings.js', 'meetings.svg', 'planner-ui.js', 'recurrence-master-card-ui.js', 'organizer-ui.js', 'roster-ui.js', 'personal-file-preview-ui.js', 'shared-range.js', 'shared-panel-ui.js', 'shared-calendar-intersection.js', 'shared-compare-ui.js', 'shared-period-page.js', 'personal-file-panel.js', 'options.css', 'options.html', 'options.js', 'schema.json', 'site.json', 'zones.js')
 STATIC_MARK=b'/* @ews:static-helpers */'
 def parent_script(template):
  if template.count(STATIC_MARK)!=1:raise RuntimeError('Expected exactly one static helper insertion point')

@@ -8,6 +8,11 @@ function makeEwsRuntime(URL){
     return {folder:v.folder,start,end,syncState:v.syncState};
   }
   class ReaderMeetingController extends OccurrenceController {
+    itemAction(request){return ItemActions.execute(this,request);}
+    orgSeriesSummary(parser,rowXml,masterXml,{owner,folder,detail,d,expanded}){
+      if(detail.type==='RecurringMaster')return RecurrenceMasterView.directSummary(parser,masterXml,{owner,folder,detail:d,expanded});
+      if(detail.type==='Exception'||detail.type==='Occurrence')return RecurrenceMasterView.summary(parser,rowXml,masterXml,{owner,folder,detail,masterDetail:d,expanded});
+    }
     async availability(key,input,includeWorkingHours){
       if(includeWorkingHours!==true)return super.availability(key,input);
       const ctx=await this.io(key),p=PlannerWire.spec(ctx.b.email,input);
@@ -17,7 +22,8 @@ function makeEwsRuntime(URL){
       return {start:p.start,end:p.end,duration:p.duration,count:p.count,interval:p.interval,rows,choices:PlannerWire.suggestions(p,rows),checked:Date.now()};
     }
   }
-  return {Ews,OrganizerController,OccurrenceController:ReaderMeetingController,cacheSync};
+  const createSharedPeriod=(resolve,onRevoke)=>SharedPeriodContext.create(resolve,onRevoke);
+  return {Ews,OrganizerController,OccurrenceController:ReaderMeetingController,cacheSync,createSharedPeriod};
 }
 var {ExtensionUtils}=ChromeUtils.importESModule('resource://gre/modules/ExtensionUtils.sys.mjs');
 var {ExtensionCommon}=ChromeUtils.importESModule('resource://gre/modules/ExtensionCommon.sys.mjs');
@@ -321,9 +327,270 @@ function hasItems(store){return !!store&&(isMapStore(store)?store.size>0:Object.
 function publish(c,items){const store=c.mItems,map=isMapStore(store),old=map?store:new Map(Object.entries(store||{})),next=new Map(Object.entries(items));let completed=false;c.startBatch();try{c.mItems=map?next:items;for(const [id,it] of old)if(!next.has(id))c.observers.notify('onDeleteItem',[it]);for(const [id,it] of next){const prev=old.get(id);if(!prev)c.observers.notify('onAddItem',[it]);else if(prev.icalString!==it.icalString)c.observers.notify('onModifyItem',[it,prev]);}completed=true;}finally{try{c.endBatch();}catch(err){if(completed)throw err;}}c.observers.notify('onLoad',[c.superCalendar]);}
 function safeFaultCode(code){return /^(?:Error[A-Za-z0-9]{1,72}|HTTP[0-9]{3}|[A-Z][A-Za-z]{1,35})$/.test(String(code))?code:'Network';}
 function statusText(err){const code=err?.code||'Network';const fixed={Endpoint:'Недопустимый HTTPS-адрес',Authentication:'Нужен вход в EWS',Offline:'Нет сети — показана последняя копия',Network:'Сеть, TLS или перенаправление: проверьте адрес и сертификат',Timeout:'Сервер не ответил вовремя',ViewLimit:'Календарь превышает лимит этой версии',TooLarge:'Ответ или снимок превышает лимит',InvalidResponse:'Получен некорректный ответ EWS',CacheWrite:'Не удалось сохранить снимок в профиль',UnknownTimeZone:'Неизвестная зона события на весь день'};return fixed[code]||('Ошибка: '+safeFaultCode(code));}
+// Два запертых параметра организации: перечень и независимые назначения.
+// Сами по себе они не заменяют EffectiveRights папки. Страница их не задаёт.
+const accessPrefix='extensions.ewsclient.reader.';
+const policyNames=['directory','ownership','operations','calendarAccess'].map(n=>accessPrefix+n);
+const accessEpoch=new WeakMap();
+function lockedSpec(parent,b,kind){
+  const name=accessPrefix+kind,prefs=Services.prefs;
+  if(!parent.meet||!b||parent.closed||writeRestricted()||!prefs?.prefIsLocked?.(name)||
+     !prefs.prefIsLocked(POLICY)||b.clearing||!b.ready||b.auth!=='system'||
+     parent.meet.mailbox(b.key,b)!==b||b.url!==parent.cfg?.endpoint||b.email!==parent.E.mail(b.email)||
+     parent.getConfig().endpoint!==b.url||parent.cfg.auth!==b.auth)return null;
+  const service=new URL(b.url),managed=!service.hostname.endsWith('.invalid');
+  if(service.protocol!=='https:'||service.href!==b.url||service.username||service.password||service.search||service.hash)return null;
+  // This permission never unlocks the editor or changes the write barrier.
+  if(managed){
+    if(!['directory','ownership','calendarAccess'].includes(kind))return null;
+    const current=parent.getConfig();
+    if(current.auth!=='system'||!current.domains.includes(b.email.split('@')[1])||
+       !prefs.prefIsLocked(accessPrefix+'calendarAccess'))return null;
+  }
+  const text=prefs.getStringPref(name,'');
+  if(!text||text.length>262144)return null;
+  const root=JSON.parse(text);
+  let cfg=root;
+  if(root&&Object.hasOwn(root,'profiles')){
+    if(root.version!==1||Object.keys(root).length!==2||!Array.isArray(root.profiles)||!root.profiles.length||root.profiles.length>64)return null;
+    const matching=root.profiles.filter(p=>p?.reader===b.email&&p.service===b.url);
+    if(matching.length!==1)return null;
+    cfg=matching[0];
+  }
+  if(cfg?.version!==1||cfg.service!==b.url||cfg.reader!==b.email||!Number.isSafeInteger(cfg.generation)||
+     cfg.generation<1||!Number.isSafeInteger(cfg.expires)||cfg.expires<=Date.now())return null;
+  if(managed&&kind==='calendarAccess'&&(cfg.mode!=='default-calendar-read-only'||
+     Object.keys(cfg).sort().join(',')!=='expires,generation,mode,reader,service,version'))return null;
+  return {cfg,text,managed};
+}
+// Owner and reader are read from locked organization records, never from
+// the page. Resolving the default calendar on the server is a separate proof.
+async function verifyDefaultCalendar(parent,ctx,seq,verify,reader,owner,expected){
+  const W=parent.meet.W;
+  async function resolve(who){
+    verify();
+    const xml=await ctx.read('GetFolder',W.personalModifyFolderRequest(who),verify);
+    verify();
+    return {id:W.personalContentFolder(ctx.parser,xml),xml};
+  }
+  const principal=await resolve(''),mailbox=await resolve(reader);
+  if(principal.id!==mailbox.id||principal.id===expected||
+     (seq.primary!==undefined&&seq.primary!==principal.id))throw Error('WrongPrincipal');
+  seq.primary=principal.id;
+  const current=await resolve(owner);
+  if(current.id!==expected)throw Error('WrongOwner');
+  // A pair is read sequentially. Check the first owner again after the
+  // second CalendarView, before either side can be returned to the page.
+  const rows=seq.calendars??=new Map(),old=rows.get(expected);
+  if(!old){
+    if(rows.size>=2||[...rows.values()].some(e=>!e.closed))throw Error('Stale');
+    rows.set(expected,{owner,read:false,closed:false});
+  }else{
+    if(old.owner!==owner||!old.read||old.closed)throw Error('Stale');
+    old.closed=true;
+    for(const [id,entry] of rows)if(id!==expected){
+      const again=await resolve(entry.owner);
+      if(!entry.closed||again.id!==id)throw Error('WrongOwner');
+    }
+  }
+  verify();return current.xml;
+}
+function calendarDirectory(key){
+  const {parent,scope}=this;
+  try{
+    const b=parent.bindings?.get(key),epoch=accessEpoch.get(parent)||0;
+    if(!b||b.key!==key)return null;
+    const catalog=lockedSpec(parent,b,'directory'),owners=lockedSpec(parent,b,'ownership');
+    if(!catalog||!owners)return null;
+    const {entries,reader,service,generation}=catalog.cfg,grants=owners.cfg.entries;
+    if(!Array.isArray(entries)||!entries.length||entries.length>256||!Array.isArray(grants)||
+       entries.length!==grants.length||owners.cfg.generation!==generation)return null;
+    const managed=catalog.managed,access=managed?lockedSpec(parent,b,'calendarAccess'):null;
+    if(managed&&(!access||access.cfg.generation!==generation))return null;
+    const authorized=()=>!managed||lockedSpec(parent,b,'calendarAccess')?.text===access.text;
+    const gen=b.gen??0,expires=Math.min(catalog.cfg.expires,owners.cfg.expires,access?.cfg.expires??Infinity);
+    const prev=scope.cached;
+    if(prev&&prev.b===b&&prev.gen===gen&&prev.epoch===epoch&&prev.directory===catalog.text&&prev.ownership===owners.text&&prev.approval===access?.text)return prev.box;
+    const records=new Map(),rows=[],channels=[],seenOwners=new Set(),labels=new Set();
+    for(const entry of grants){
+      if(entry.read!==true||records.has(entry.id)||typeof entry.owner!=='string'||!entry.owner||
+         parent.E.mail(entry.owner)!==entry.owner||reader===entry.owner)return null;
+      if(managed){
+        if(seenOwners.has(entry.owner)||!parent.getConfig().domains.includes(entry.owner.split('@')[1])||
+          parent.meet.W.address(entry.owner)!==entry.owner)return null;
+        seenOwners.add(entry.owner);
+      }
+      records.set(entry.id,entry.owner);
+    }
+    function live(){
+      try{return (accessEpoch.get(parent)||0)===epoch&&b.key===key&&(b.gen??0)===gen&&
+        scope.cached?.box===box&&authorized()&&lockedSpec(parent,b,'directory')?.text===catalog.text&&
+        lockedSpec(parent,b,'ownership')?.text===owners.text;}catch{return false;}
+    }
+    for(const {id,owner,label} of entries){
+      if(typeof id!=='string'||!/^[\x21-\x7e]{1,1024}$/.test(id)||records.get(id)!==owner||
+         typeof label!=='string'||label.length>240)return null;
+      if(managed){
+        const normalized=label.normalize('NFKC').toLowerCase();
+        if(labels.has(normalized))return null;
+        labels.add(normalized);
+      }
+      const verified=records.get(id);records.delete(id);
+      const ref={service,reader,owner,id,gen:generation};
+      const send=op=>async(url,account,g,fragment)=>{
+        const seq=scope.action;
+        const verify=()=>{if(!live()||!seq||scope.action!==seq||url!==service||account!==reader||g!==generation)throw Error('Stale');};
+        verify();const ctx=await parent.meet.io(key,b,true,verify);verify();
+        if(managed){
+          if(op==='GetFolder')return verifyDefaultCalendar(parent,ctx,seq,verify,reader,verified,id);
+          const permission=seq.calendars?.get(id);
+          if(op!=='FindItem'||!permission||permission.owner!==verified||permission.closed||permission.read)throw Error('NoRead');
+          permission.read=true;
+        }
+        const xml=await ctx.read(op,parent.E.wrap(fragment),verify);verify();return xml;
+      };
+      rows.push({...ref,key:'row-'+(rows.length+1),label});
+      channels.push({binding:()=>live()?ref:null,evidence:()=>live()?{...ref,owner:verified,allowed:true}:null,
+        getFolder:send('GetFolder'),findItem:send('FindItem'),parser:parent.meet.h.parser()});
+    }
+    const box={service,reader,generation:gen,directory:{generation,entries:rows},channels};
+    scope.cached={b,gen,epoch,directory:catalog.text,ownership:owners.text,approval:access?.text,box};
+    scope.expire(expires);return box;
+  }catch{return null;}
+}
+// One in-memory staging area per extension page. No page-controlled endpoint,
+// recipient, ChangeKey, arbitrary SOAP or serialized file identifiers.
+function actionPage(parent,context){
+  const tokens=new Map(),pins=new Map();let closed=false,expiry;
+  function expireAccess(until){
+    if(expiry!==undefined)clearTimeout(expiry);
+    expiry=setTimeout(()=>{
+      if(closed)return;
+      if(Date.now()<until)return expireAccess(until);
+      for(const k of tokens.keys())drop(k);
+      for(const fire of parent.bindingObservers||[])fire.async().catch(()=>{});
+    },Math.min(2147483647,Math.max(1,until-Date.now())));
+  }
+  function drop(k){const r=tokens.get(k);tokens.delete(k);if(r)clearTimeout(r.timer);return r;}
+  function dispose(){closed=true;pins.clear();if(expiry!==undefined)clearTimeout(expiry);for(const k of tokens.keys())drop(k);}
+  if(typeof context?.callOnClose==='function')context.callOnClose({close:dispose});
+  else closed=true;
+  function expire(){for(const [k,r] of tokens)if(r.until<=Date.now())drop(k);}
+  function checkScope(key,domain,b,version,epoch){
+    const spec=lockedSpec(parent,b,'operations');
+    if(closed||!spec||spec.cfg[domain]!==true||spec.text!==version||key!==b.key||
+       (accessEpoch.get(parent)||0)!==epoch||writeRestricted())throw Error('Stale');
+  }
+  async function invoke(op,key,id,revision,list,kind,value){
+    if(closed||writeRestricted()||!parent.meet||!parent.started||parent.closed||
+      typeof key!=='string'||!/^ews-reader:\/\/mailbox\/[a-f0-9]{64}$/.test(key)||
+      typeof id!=='string'||!locationEditId(id))return {status:'blocked'};
+    try{
+      const b=parent.bindings.get(key),gen=b?.gen,domain=op.startsWith('series')?'series':'content';
+      const spec=lockedSpec(parent,b,'operations'),epoch=accessEpoch.get(parent)||0;
+      if(!spec||spec.cfg[domain]!==true)return {status:'blocked'};
+      function live(){checkScope(key,domain,b,spec.text,epoch);if(gen!==b.gen)throw Error('Stale');}
+      live();expire();expireAccess(spec.cfg.expires);
+      const q=await parent.meet.itemAction({op,key,id,revision,list,kind,value,b,live,pins});
+      live();if(typeof q?.commit!=='function')return q;
+      if(tokens.size>=4)return {status:'blocked'};
+      const token='review:'+cal.getUUID();
+      if(tokens.has(token))throw Error('Collision');
+      tokens.set(token,{until:Date.now()+120000,action:q,live,b,key,timer:setTimeout(()=>drop(token),120000)});
+      return {status:'review',summary:q.summary,token};
+    }catch{return {status:'blocked'};}
+  }
+  async function finish(token,commit){
+    expire();const pending=drop(token);
+    if(!pending||closed||writeRestricted())return {status:'blocked'};
+    if(!commit)return {status:'discarded'};
+    const {action,live,key}=pending;
+    try{
+      live();return await parent.meet.serial(key,async()=>{live();return action.commit();},parent.meet.locks);
+    }catch{return {status:action.attempted?'uncertain':'blocked'};}
+  }
+  return {invoke,finish};
+}
+const resolveSharedPeriod=calendarDirectory;
+const sharedOwners=new WeakMap();
+function sharedPage(parent,context){
+  if(parent.closed||typeof resolveSharedPeriod!=='function'||typeof context?.callOnClose!=='function')return null;
+  try{
+    if(writeRestricted())return null;
+    const observers=new Set();
+    let timer;
+    function clearTimer(){if(timer!==undefined){clearTimeout(timer);timer=undefined;}}
+    const scope={cached:null,action:null,expire(until){
+      clearTimer();const delay=Math.min(2147483647,Math.max(1,until-Date.now()));
+      timer=setTimeout(()=>{timer=undefined;if(Date.now()>=until)host.check();else if(scope.cached)scope.expire(until);},delay);
+    }};
+    function invalidate(){scope.cached=null;scope.action=null;clearTimer();}
+    // Host вызывает onRevoke и при штатном закрытии. Подавляем только
+    // синхронный сброс, не весь срок асинхронного чтения.
+    let muted=false;
+    function silent(fn,...args){
+      const previous=muted;muted=true;
+      try{return fn(...args);}finally{muted=previous;}
+    }
+    const lookup=resolveSharedPeriod.bind({parent,scope});
+    const {host,page}=makeEwsRuntime(URL).createSharedPeriod(key=>
+      parent.closed||writeRestricted()?null:lookup(key),()=>{
+        invalidate();
+        if(!muted&&!parent.closed)for(const fire of observers)fire.async().catch(()=>{});
+      });
+    let owners=sharedOwners.get(parent);
+    if(!owners)sharedOwners.set(parent,owners=new Set());
+    const entry={
+      check:global=>global?silent(host.check):host.check(),
+      close(){invalidate();owners.delete(entry);observers.clear();silent(host.destroy);}
+    };
+    const {close}=entry;
+    owners.add(entry);
+    try{context.callOnClose({close});}catch{close();return null;}
+    return {...page,observers,
+      select(...args){invalidate();return silent(page.select,...args);},
+      async load(...args){
+        const action=scope.action={};
+        try{return await page.load(...args);}finally{if(scope.action===action)scope.action=null;}
+      },
+      cancel(...args){const result=page.cancel(...args);if(result)scope.action=null;return result;},
+      close(){invalidate();silent(page.close);}};
+  }catch{return null;}
+}
+function sharedNumber(value){return Number.isSafeInteger(value)&&value>0;}
 this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
-  getAPI(context){return {ewsReader:{
-    onBindingsChanged:new ExtensionCommon.EventManager({context,name:'ewsReader.onBindingsChanged',register:fire=>{(this.bindingObservers||=new Set()).add(fire);return ()=>this.bindingObservers?.delete(fire);}}).api(),
+  getAPI(context){
+    const actions=actionPage(this,context);
+    const shared=sharedPage(this,context);
+    return {ewsReader:{
+    sharedSelect:async(key,mode,...extra)=>{
+      if(extra.length||typeof key!=='string'||!/^ews-reader:\/\/mailbox\/[0-9a-f]{64}$/.test(key)||
+         (mode!=='single'&&mode!=='compare')){shared?.close();return false;}
+      return shared?.select(key,mode)??false;
+    },
+    sharedList:async(...extra)=>extra.length?null:shared?.list()??null,
+    sharedLoad:async(opening,action,left,right,start,end,...extra)=>{
+      if(!shared||extra.length||!sharedNumber(opening)||!sharedNumber(action)||
+         ![left,right,start,end].every(value=>typeof value==='string'))return null;
+      // Порт проверяет число ключей по режиму текущего открытия.
+      return right===''?shared.load(opening,action,left,start,end):shared.load(opening,action,left,right,start,end);
+    },
+    sharedCancel:async(opening,action,...extra)=>!extra.length&&sharedNumber(opening)&&sharedNumber(action)&&
+      !!shared&&shared.cancel(opening,action),
+    sharedClose:async()=>{shared?.close();},
+    onBindingsChanged:new ExtensionCommon.EventManager({context,name:'ewsReader.onBindingsChanged',register:fire=>{
+      (this.bindingObservers||=new Set()).add(fire);
+      shared?.observers.add(fire);
+      return ()=>{this.bindingObservers?.delete(fire);shared?.observers.delete(fire);};
+    }}).api(),
+    contentInspect:async(key,id,revision,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.invoke('contentInspect',key,id,revision),
+    contentRead:async(key,id,revision,list,index,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.invoke('contentRead',key,id,revision,list,null,index),
+    contentStage:async(key,id,revision,list,kind,value,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.invoke('contentStage',key,id,revision,list,kind,value),
+    contentReconcile:async(key,id,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.invoke('contentReconcile',key,id),
+    seriesStage:async(key,id,revision,kind,value,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.invoke('seriesStage',key,id,revision,null,kind,value),
+    seriesReconcile:async(key,id,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.invoke('seriesReconcile',key,id),
+    changeCommit:async(token,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.finish(token,true),
+    changeDiscard:async(token,...extra)=>extra.length||writeRestricted()?{status:'blocked'}:actions.finish(token,false),
     meetAttachment:async(key,itemId,attachmentId,...extra)=>{
       if(extra.length||[key,itemId,attachmentId].some(id=>typeof id!=='string'||id.length>4096||!id.trim()||/[\x00-\x1f\ud800-\udfff\ufffe\uffff]/u.test(id)))throw new ExtensionUtils.ExtensionError('Недопустимые параметры чтения вложения.');
       return this.meetCall('attachment',key,itemId,attachmentId);
@@ -760,6 +1027,10 @@ this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
     const personalConfirm=method==='personalSubjectConfirm'||method==='personalLocationConfirm'||method==='personalTimeConfirm'||deleteConfirm||daysConfirm||busyConfirm||reminderConfirm||sensitivityConfirm||categoriesConfirm||detailsConfirm||scheduleConfirm;
     const personalEdit=personalConfirm||method==='personalSubjectStage'||method==='personalSubjectReconcile'||method==='personalLocationStage'||method==='personalLocationReconcile'||method==='personalTimeStage'||method==='personalTimeReconcile'||personalReview;
     if(personalEdit&&writeRestricted())throw betaReadOnlyError();
+    if(['previewPersonal','previewCreate','previewPlanned'].includes(method)&&
+       ['RelativeMonthly','AbsoluteYearly','RelativeYearly'].includes(args[1]?.recurrence?.type)&&
+       lockedSpec(this,this.bindings?.get(args[0]),'operations')?.cfg.series!==true)
+      throw new ExtensionUtils.ExtensionError('Это правило повторения пока доступно только при локальной проверке.');
     try{return await this.meet[method](...args);}catch(e){if(!masterConfirm&&!personalConfirm){if(!personalEdit&&typeof e.code!=='string')Services.console.logStringMessage('EWS: '+method+' — '+(e.name||'Error'));if(['HTTP429','HTTP503','ErrorServerBusy'].includes(e?.code)){const b=this.bindings.get(args[0]);if(b)b.backoff=Date.now()+Math.min(86400000,Math.max(15000,Number(e.delay)||60000));}}
     const msg={AllDayUnsupported:'Изменение экземпляра встречи на весь день недоступно. Отмена этого экземпляра по-прежнему возможна.',
       RosterInvalid:'Не удалось однозначно определить состав. Откройте встречу заново.',RosterEmpty:'Нельзя удалить последнего участника или ресурс. Для прекращения встречи используйте отмену для всех.',RosterLimit:'Укажите от 1 до 100 адресатов, не включая организатора.',RosterResourceRole:'Нельзя превратить существующего сотрудника в ресурс или ресурс в сотрудника.',RosterRoleSwap:'Нельзя в одной отправке менять роли участников одновременно в обоих направлениях. Разделите изменения и проверьте каждую рассылку.',NotOrganizer:'Эту команду может выполнить только организатор в своём основном календаре.',OrganizerRights:'Нет права на операцию либо Exchange не дал полный проверяемый список получателей.',OrganizerSeries:'Это серия или отдельное вхождение серии. Изменения не отправлены.',OrganizerAllDay:'Изменения встреч на весь день пока не поддерживаются.',NotSeries:'Мастер серии не найден или не является мастером. Просмотр невозможен, ничего не отправлено.',SeriesCancelled:'Серия отменена организатором. Просмотр и изменения недоступны.',NotSentMeeting:'Это не активная отправленная встреча организатора.',NoChange:'Нет изменений для отправки.',NothingPending:'Для этой встречи нет неподтверждённой операции.',CancelUnverifiedMissing:'Исходная встреча больше не активна, но результат рассылки отмены не подтверждён. Повторной рассылки не будет. Проверьте сообщение в «Отправленных» Exchange.',OrganizerUncertain:'Результат операции пока не подтверждён. Повторной рассылки не будет. Используйте «Проверить без повторной отправки» и сверьтесь с календарём и отправленными сообщениями в Exchange.',ErrorStaleObject:'Сервер уже изменил эту версию встречи. Откройте её заново.',ErrorInvalidChangeKey:'Версия встречи устарела. Откройте её заново.',SlotChanged:'Занятость изменилась. Выберите другое время в планировщике: приглашение не отправлено.',HTTP429:'Exchange ограничил частоту запросов. Повторите позже.',HTTP503:'Exchange временно недоступен. Повторите позже.',DirectoryQuery:'Для поиска в адресной книге введите от 2 до 128 символов имени или адреса, без шаблонов.',PlannerRange:'Проверьте границы рабочего дня, шаг 15 минут и длительность встречи (до 8 часов).',PlannerLimit:'Можно проверить до 30 адресов вместе с организатором и ресурсами.',AvailabilityIncomplete:'Exchange вернул неполное расписание. Свободное время не подтверждено.',RoomListExpired:'Обновите список переговорных и выберите группу заново.',Unavailable:'Календарь недоступен или Thunderbird работает без сети.',Authentication:'Сначала войдите в EWS через настройки дополнения.',WrongPrincipal:'Авторизация принадлежит другому ящику. Отправка запрещена.',IdentityChanged:'Изменилась почтовая учётная запись. Откройте встречу заново.',WrongFolder:'Приглашение находится не в папке выбранного владельца.',NotManaged:'У этого письма нет подходящего корпоративного ящика.',RequestMissing:'Приглашение не найдено во «Входящих» или в календаре выбранного ящика. Проверьте его в Exchange.',NotInvitation:'Это не поддерживаемое приглашение, адресованное выбранному ящику.',InvalidMessageId:'У письма нет однозначного Message-ID.',SeriesUnsupported:'Ответы на серии и отдельные экземпляры пока не поддерживаются.',Ambiguous:'Совпадение неоднозначно. Ответ не отправлен.',Stale:'Организатор или Exchange изменил встречу. Откройте её заново.',NoReply:'Этот ответ не разрешён сервером.',NotProposal:'Это письмо не является ответом участника на встречу: в нём нет связанного элемента календаря.',NoProposal:'В этом ответе участника нет предложенного времени — принимать нечего. Ответ не отправлен.',NotProposable:'Exchange не разрешает предлагать другое время для этой встречи (нет возможности ProposeNewTime). Ответ не отправлен.',ProposeAllDay:'Для встречи на весь день предложить другое время нельзя. Отправьте ответ без предложения.',InvalidProposal:'Проверьте предложенное время: начало и окончание в пределах 30 суток, окончание позже начала, комментарий не длиннее 1024 символов.',InvalidComment:'Комментарий к ответу — до 1024 символов, без служебных символов и незавершённых символов Unicode.',CommentConflict:'Текст комментария задаётся в одном месте: либо в блоке «Предложить другое время», либо в поле комментария к ответу. Отправка не выполнялась.',AlreadyReplied:'Ответ уже применён в Exchange — повторная отправка не нужна и не выполнялась. Откройте приглашение заново, чтобы увидеть текущее состояние.',Uncertain:'Сервер мог принять отправку. Автоповтора нет. Проверьте календарь и «Отправленные» в Exchange, не создавайте дубликат.',PreviewExpired:'Подтверждение уже использовано или истекло. Откройте предпросмотр заново.',InvalidDraft:'Проверьте тему и текст встречи.',InvalidDate:'Проверьте начало и окончание встречи.',InvalidAllDay:'Для события на весь день начало и конец должны быть в полночь, длительность — целое число суток.',InvalidReminder:'Напоминание задаётся целым числом минут от 0 до 20160.',InvalidBusy:'Выберите занятость: свободен, под вопросом, занят или отсутствую.',InvalidSensitivity:'Выберите видимость: обычная, личная, приватная или конфиденциальная.',InvalidCategories:'Категорий не больше 20, каждая непустая, не длиннее 255 символов и без повторов.',InvalidAddress:'Укажите от 1 до 100 почтовых адресов участников.',DuplicateAddress:'Организатор или один из участников указан дважды.',JournalInvalid:'Локальный журнал повреждён. Отправка заблокирована.',JournalFull:'Локальный журнал заполнен. Отправка заблокирована.',JournalWrite:'Сбой при работе с журналом отправки. Отправка не выполнялась; повторите операцию.',ServerBusy:'Exchange временно ограничил запросы.',ErrorAccessDenied:'Exchange отказал в доступе. Отправка не подтверждена.',ErrorIrresolvableConflict:'Версия приглашения изменилась. Откройте его заново.'};
@@ -796,8 +1067,16 @@ this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
     cal.manager.registerCalendarProvider(TYPE,ReaderCalendar);this.started=true;
     this.uiContexts=new Map();this.windowMenus=new Map();this.menuId=this.extension.id+'-meetings';
     ExtensionSupport.registerWindowListener(this.menuId,{chromeURLs:['chrome://messenger/content/messenger.xhtml'],onLoadWindow:w=>this.addMeetingMenus(w),onUnloadWindow:w=>this.removeMeetingMenus(w)});
-    this.obs={observe:(_,topic)=>{if(topic==='network:offline-status-changed'){this.schedule(true);return;}this.schedule(false);}};
-    this.prefs=['mail.account.','mail.accountmanager.','mail.identity.','mail.server.',LOCAL,POLICY];for(const k of this.prefs)Services.prefs.addObserver(k,this.obs);Services.obs.addObserver(this.obs,'network:offline-status-changed');Services.obs.addObserver(this.obs,'mail-startup-done');this.reconcile();
+    this.obs={observe:(_,topic,name)=>{
+      if(topic==='network:offline-status-changed'||policyNames.includes(name)||name===POLICY){
+        accessEpoch.set(this,(accessEpoch.get(this)||0)+1);
+        for(const entry of sharedOwners.get(this)||[])entry.check(true);
+        for(const fire of this.bindingObservers||[])fire.async().catch(()=>{});
+        if(policyNames.includes(name))return;
+      }
+      this.schedule(topic==='network:offline-status-changed');
+    }};
+    this.prefs=['mail.account.','mail.accountmanager.','mail.identity.','mail.server.',LOCAL,POLICY,...policyNames];for(const k of this.prefs)Services.prefs.addObserver(k,this.obs);Services.obs.addObserver(this.obs,'network:offline-status-changed');Services.obs.addObserver(this.obs,'mail-startup-done');this.reconcile();
   }
   addMeetingMenus(w){if(this.closed||this.windowMenus.has(w))return;
     const clean=[];this.windowMenus.set(w,clean);const info=(kind)=>{try{if(kind==='create'){const selected=w.getSelectedCalendar?.();const b=this.bindings.get(selected?.uri?.spec);if(!b)return null;const view=w.currentView?.(),picked=view?.selectedDateTime,date=picked&&!picked.isDate?picked:(view?.selectedDay?cal.dtz.getDefaultStartDate(view.selectedDay):null);return {kind,key:b.key,start:date&&!date.isDate?date.nativeTime/1000:null};}const selection=w.currentView?.()?.getSelectedItems?.()||[];if(selection.length!==1)return null;const event=selection[0],b=this.bindings.get(event.calendar?.uri?.spec),id=event.id?.startsWith('ews:')?event.id.slice(4):null;if(!b||!id||!(kind==='manage'?this.meet.ownCandidates(b.key):this.meet.list(b.key)).some(x=>x.id===id))return null;return {kind,key:b.key,id};}catch{return null;}};
@@ -832,7 +1111,12 @@ this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
       this.observeRefresh(b);
       if(!b.ready){b.starting.then(()=>{if(this.refreshLive(key,b)&&!b.ready){b.ready=true;this.syncFor(key);}});}else if(force)this.syncFor(key);
     }
-    const stamp=[...this.bindings.keys()].sort().join('\n');if(this.bindingStamp!==stamp){this.bindingStamp=stamp;for(const fire of this.bindingObservers||[])fire.async().catch(()=>{});}
+    const stamp=[...this.bindings.keys()].sort().join('\n'),changed=this.bindingStamp!==stamp;
+    if(changed)this.bindingStamp=stamp;
+    // Поколение может смениться без смены ключей. До общей рассылки
+    // закрываем отозванные порты, не дублируя событие для их страниц.
+    for(const entry of sharedOwners.get(this)||[])entry.check(changed);
+    if(changed)for(const fire of this.bindingObservers||[])fire.async().catch(()=>{});
     // Migrate only this project's M0 placeholders and only after their account has a real binding.
     for(const c of cal.manager.getCalendars()){if(c.type!=='ews-client-pilot')continue;const match=/^ews-pilot:\/\/account\/(account\d+)\/calendar$/.exec(c.uri?.spec||'');if(match&&byAccount.has(match[1])&&String(c.name).includes('(пилот, без синхронизации)'))cal.manager.unregisterCalendar(c);}
   }
@@ -955,7 +1239,10 @@ this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
   async call(b,auth,op,body){
     // Для самостоятельного транспортного барьера не нужен запуск API через ensure().
     this.E??=makeEwsRuntime().Ews;
-    if(writeRestricted()&&!['GetFolder','FindItem','GetItem','GetAttachment','ResolveNames','GetRoomLists','GetRooms','GetUserAvailability'].includes(op))throw new this.E.Fault('Unavailable');if(b.dead||this.closed)throw new this.E.Fault('Cancelled');const w=win(),controller=new w.AbortController();(b.controllers||=new Set()).add(controller);let expired=false;const timeout=setTimeout(()=>{expired=true;controller.abort();},35000);try{
+    if(writeRestricted()&&!['GetFolder','FindItem','GetItem','GetAttachment','ResolveNames','GetRoomLists','GetRooms','GetUserAvailability'].includes(op))throw new this.E.Fault('Unavailable');
+    if(op==='CreateItem'&&/<t:(?:RelativeMonthly|AbsoluteYearly|RelativeYearly)Recurrence>/.test(body)&&
+       lockedSpec(this,b,'operations')?.cfg.series!==true)throw new this.E.Fault('Unavailable');
+    if(b.dead||this.closed)throw new this.E.Fault('Cancelled');const w=win(),controller=new w.AbortController();(b.controllers||=new Set()).add(controller);let expired=false;const timeout=setTimeout(()=>{expired=true;controller.abort();},35000);try{
     const headers={'Content-Type':'text/xml; charset=utf-8','SOAPAction':'"'+this.E.m+'/'+op+'"'};if(auth){const bytes=new w.TextEncoder().encode(auth.user+':'+auth.password);if(bytes.length>8192)throw new this.E.Fault('Authentication');headers.Authorization='Basic '+w.btoa(String.fromCharCode(...bytes));}
     const r=await w.fetch(b.url,{method:'POST',headers,body,redirect:'error',cache:'no-store',credentials:auth?'omit':'include',signal:controller.signal,referrerPolicy:'no-referrer'});
     if(!r.ok){const retry=r.headers.get('Retry-After')||'',wait=/^\d+$/.test(retry)?Number(retry)*1000:Math.max(0,Date.parse(retry)-Date.now())||0;throw new this.E.Fault(r.status===401?'Authentication':'HTTP'+r.status,wait);}
@@ -1115,5 +1402,8 @@ this.ewsReader=class extends ExtensionCommon.ExtensionAPI {
       if(!started)return {deferred:err?.code==='Authentication'?'auth':'not-started'};
       if(current())finish('error',safeFaultCode(typeof err?.code==='string'?err.code:undefined));
     }finally{delete b.syncAttempt;delete b.cancelSync;b.running=null;}});return b.running;}
-  onShutdown(appShutdown){this.closed=true;this.bindingObservers?.clear();clearTimeout(this.timer);this.cleanupStoppedRefresh();for(const b of this.bindings?.values()||[]){this.stopRefresh(b);for(const c of b.controllers||[])c.abort();}this.secrets?.clear();if(this.windowMenus){for(const w of [...this.windowMenus.keys()])this.removeMeetingMenus(w);ExtensionSupport.unregisterWindowListener(this.menuId);this.uiContexts.clear();}if(this.started){for(const k of this.prefs)Services.prefs.removeObserver(k,this.obs);Services.obs.removeObserver(this.obs,'network:offline-status-changed');Services.obs.removeObserver(this.obs,'mail-startup-done');if(!appShutdown)cal.manager.unregisterCalendarProvider(TYPE,true);}if(live===this)live=null;}
+  onShutdown(appShutdown){this.closed=true;
+    for(const entry of sharedOwners.get(this)||[])entry.close();
+    sharedOwners.delete(this);
+    this.bindingObservers?.clear();clearTimeout(this.timer);this.cleanupStoppedRefresh();for(const b of this.bindings?.values()||[]){this.stopRefresh(b);for(const c of b.controllers||[])c.abort();}this.secrets?.clear();if(this.windowMenus){for(const w of [...this.windowMenus.keys()])this.removeMeetingMenus(w);ExtensionSupport.unregisterWindowListener(this.menuId);this.uiContexts.clear();}if(this.started){for(const k of this.prefs)Services.prefs.removeObserver(k,this.obs);Services.obs.removeObserver(this.obs,'network:offline-status-changed');Services.obs.removeObserver(this.obs,'mail-startup-done');if(!appShutdown)cal.manager.unregisterCalendarProvider(TYPE,true);}if(live===this)live=null;}
 };

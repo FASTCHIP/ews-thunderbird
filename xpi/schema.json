@@ -2122,6 +2122,57 @@
             "type": "string"
           }
         ]
+      },
+      {"name": "contentInspect", "type": "function", "async": true, "parameters": [{"name": "key", "type": "string"}, {"name": "id", "type": "string"}, {"name": "revision", "type": "string"}]},
+      {"name": "contentRead", "type": "function", "async": true, "parameters": [{"name": "key", "type": "string"}, {"name": "id", "type": "string"}, {"name": "revision", "type": "string"}, {"name": "list", "type": "string"}, {"name": "index", "type": "integer"}]},
+      {"name": "contentStage", "type": "function", "async": true, "parameters": [{"name": "key", "type": "string"}, {"name": "id", "type": "string"}, {"name": "revision", "type": "string"}, {"name": "list", "type": "string"}, {"name": "kind", "type": "string"}, {"name": "value", "type": "string"}]},
+      {"name": "contentReconcile", "type": "function", "async": true, "parameters": [{"name": "key", "type": "string"}, {"name": "id", "type": "string"}]},
+      {"name": "seriesStage", "type": "function", "async": true, "parameters": [{"name": "key", "type": "string"}, {"name": "id", "type": "string"}, {"name": "revision", "type": "string"}, {"name": "kind", "type": "string"}, {"name": "value", "type": "string"}]},
+      {"name": "seriesReconcile", "type": "function", "async": true, "parameters": [{"name": "key", "type": "string"}, {"name": "id", "type": "string"}]},
+      {"name": "changeCommit", "type": "function", "async": true, "parameters": [{"name": "token", "type": "string"}]},
+      {"name": "changeDiscard", "type": "function", "async": true, "parameters": [{"name": "token", "type": "string"}]},
+      {
+        "name": "sharedSelect",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {"name": "key", "type": "string"},
+          {"name": "mode", "type": "string"}
+        ]
+      },
+      {
+        "name": "sharedList",
+        "type": "function",
+        "async": true,
+        "parameters": []
+      },
+      {
+        "name": "sharedLoad",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {"name": "opening", "type": "integer"},
+          {"name": "action", "type": "integer"},
+          {"name": "left", "type": "string"},
+          {"name": "right", "type": "string"},
+          {"name": "start", "type": "string"},
+          {"name": "end", "type": "string"}
+        ]
+      },
+      {
+        "name": "sharedCancel",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {"name": "opening", "type": "integer"},
+          {"name": "action", "type": "integer"}
+        ]
+      },
+      {
+        "name": "sharedClose",
+        "type": "function",
+        "async": true,
+        "parameters": []
       }
     ],
     "events": [

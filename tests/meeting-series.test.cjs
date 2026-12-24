@@ -137,6 +137,86 @@ test('Два шаблона или два диапазона в одном Recur
   a.equal(code(()=>parse(itemOf('RecurringMaster',[noRange]))),'InvalidResponse');
 });
 
+const dailyPattern=interval=>node('DailyRecurrence',{},[leaf('Interval',interval)],undefined,T);
+const master=(parts,...zones)=>itemOf('RecurringMaster',[node('Recurrence',{},parts,undefined,T),...zones]);
+const zone=(tag,Id)=>node(tag,{Id},[],undefined,T);
+
+for(const [i,tag,value] of [[0,'Interval','2'],[1,'StartDate','2028-01-02']])
+  test(`Два разных ${tag} в одном блоке отвергаются`,()=>{
+    const parts=[dailyPattern('1'),noEnd('2028-01-01')];
+    parts[i].children.push(leaf(tag,value));
+    a.equal(code(()=>parse(master(parts))),'InvalidResponse');
+  });
+
+for(const [tag,entry,key] of [['ModifiedOccurrences','Occurrence','modified'],['DeletedOccurrences','DeletedOccurrence','deleted']])
+  test(`${tag}: допустимы несколько записей, но не несколько списков`,()=>{
+    const read=(...lists)=>parse(master([dailyPattern('1'),noEnd('2028-01-01')],...lists));
+    const list=(count,ns=T)=>node(tag,{},Array.from({length:count},()=>node(entry,{},[],undefined,T)),undefined,ns);
+    a.equal(read().exceptionLists[key],false);
+    a.equal(read(list(1,MM)).exceptionLists[key],false);
+    a.equal(read(list(0)).exceptionLists[key],true);
+    a.equal(read(list(1,MM),list(2)).exceptions[key],2);
+    for(const n of [1,0])a.equal(code(()=>read(list(0),list(n))),'InvalidResponse');
+  });
+
+test('Обязательные поля всех шаблонов и диапазонов: ровно один прямой скаляр t',()=>{
+  const start='2028-01-01';
+  const pattern=(type,fields)=>node(type+'Recurrence',{},[leaf('Interval','1'),
+    ...Object.entries(fields).map(([tag,value])=>leaf(tag,value))],undefined,T);
+  const relative={DaysOfWeek:'Monday',DayOfWeekIndex:'Last'};
+  for(const p of [dailyPattern('1'),pattern('Weekly',{DaysOfWeek:'Monday Friday',FirstDayOfWeek:'Sunday'}),
+    pattern('AbsoluteMonthly',{DayOfMonth:15}),pattern('RelativeMonthly',relative),
+    pattern('AbsoluteYearly',{DayOfMonth:15,Month:'May'}),pattern('RelativeYearly',{...relative,Month:'May'})]){
+    for(const range of [noEnd(start),numbered(start,3),endDate(start,'2028-02-01')]){
+      const read=()=>parse(master([p,range])).recurrence;
+      const expected=read();
+      a.equal(expected.type,p.localName.replace('Recurrence',''));
+      for(const parent of [p,range])for(const field of [...parent.children]){
+        const tag=field.localName,value=field.textContent,original=parent.children;
+        const foreign=node(tag,{},[],value,MM);
+        const replace=(...nodes)=>{parent.children=original.flatMap(n=>n===field?nodes:[n]);};
+        replace(foreign,field);
+        a.deepEqual(read(),expected);
+        for(const nodes of [[],[foreign],[field,leaf(tag,value)],[node(tag,{},[leaf('Value',value)],undefined,T)]]){
+          replace(...nodes);
+          // У годовых шаблонов EWS нет Interval. Разрешён только пропуск либо ровно 1.
+          if(parent.localName.endsWith('YearlyRecurrence')&&tag==='Interval'&&nodes.length===0)a.deepEqual(read(),expected);
+          else a.equal(code(read),'InvalidResponse',parent.localName+': '+tag);
+        }
+        parent.children=original;
+      }
+    }
+  }
+});
+
+test('DaysOfWeek проверяется целиком, включая текст после 64-го символа',()=>{
+  const read=days=>parse(itemOf('RecurringMaster',[weekly({interval:1,days,first:'Monday'},
+    {kind:'NoEndRecurrence',children:[leaf('StartDate','2028-01-01')]})]));
+  const prefix='Monday'.padEnd(64);
+  a.equal(code(()=>read(prefix+'Freeday')),'InvalidResponse');
+  a.deepEqual([...read(prefix+'Friday').recurrence.days],['Monday','Friday']);
+});
+
+test('Повтор DailyRecurrence отвергается независимо от интервала',()=>{
+  for(const iv of ['2','1'])
+    a.equal(code(()=>parse(master([dailyPattern('1'),dailyPattern(iv),noEnd('2028-01-01')]))),'InvalidResponse');
+});
+test('Повтор NoEndRecurrence отвергается независимо от даты',()=>{
+  for(const start of ['2028-01-02','2028-01-01'])
+    a.equal(code(()=>parse(master([dailyPattern('1'),noEnd('2028-01-01'),noEnd(start)]))),'InvalidResponse');
+});
+for(const tag of ['StartTimeZone','EndTimeZone'])test(`Повтор ${tag} отвергается независимо от Id`,()=>{
+  for(const id of ['W. Europe Standard Time','UTC'])
+    a.equal(code(()=>parse(master([dailyPattern('1'),noEnd('2028-01-01')],zone(tag,'UTC'),zone(tag,id)))),'InvalidResponse');
+});
+test('Одноимённые узлы чужого пространства имён не учитываются',()=>{
+  const foreign=tag=>node(tag,{},[],undefined,MM);
+  const d=parse(master([foreign('DailyRecurrence'),dailyPattern('1'),foreign('NoEndRecurrence'),noEnd('2028-01-01')],
+    foreign('StartTimeZone'),zone('StartTimeZone','UTC'),foreign('EndTimeZone')));
+  a.equal(d.recurrence.interval,1);a.equal(d.recurrence.range.start,'2028-01-01');
+  a.equal(d.startTz,'UTC');a.equal(d.endTz,'');
+});
+
 test('Интервал и день месяца проверяются по границам',()=>{
   const daily=iv=>node('Recurrence',{},[node('DailyRecurrence',{},[leaf('Interval',iv)],undefined,T),noEnd('2026-12-01')],undefined,T);
   a.equal(code(()=>parse(itemOf('RecurringMaster',[daily('0')]))),'InvalidResponse');

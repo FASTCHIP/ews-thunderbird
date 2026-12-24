@@ -89,7 +89,7 @@ test('Успешная сверка текста и обзор не разреш
  let initial;
  for(const files of [false,true]){
   const p=await page(false,'',['initial','stage','discard','confirm',...(files?['files']:[])]);
-  assert.match(p.e.pDetail.textContent,files?/Вложения: План\.txt/:/Вложения: нет данных/);
+  assert.match(p.e.pDetail.textContent,files?/Вложения:\n1\. План\.txt \(10 байт\)/:/Вложения: нет данных/);
   const hint=safety(p,before);initial??=hint;assert.equal(hint,initial);
   assert.match(hint,/сверка проверяет исходный текст в Exchange/);
   p.change(after);const dirty=safety(p,after);

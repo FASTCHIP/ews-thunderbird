@@ -101,7 +101,8 @@ function setup(afterPost=change){
 async function loseResponse(h){
   const {token}=await h.preview(),from=h.mark();
   await assert.rejects(h.ctl.confirm(token),{code:'OccurrenceUncertain'});
-  h.effects(from,{ops:[...recoveryReads,'UpdateItem'],post:1,save:[h.a],refresh:[h.a]});
+  // Перед новой отправкой — ещё полные детали экземпляра и мастера. Не при восстановлении.
+  h.effects(from,{ops:[...recoveryReads,'GetItem','GetItem','UpdateItem'],post:1,save:[h.a],refresh:[h.a]});
   const entries=h.journal(),rec=entries[h.alias];
   assert.deepEqual(Object.keys(entries),[h.alias]);
   assert.equal(rec.state,'pending');

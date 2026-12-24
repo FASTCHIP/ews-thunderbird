@@ -12,6 +12,7 @@ const EXPECTED_FUNCTIONS = new Set([
   'orgMasterPreview', 'orgMasterConfirm', 'orgProposalPreview', 'orgRecover', 'orgPreview', 'occPreview', 'occCancelPreview',
   'occRecover', 'occPending',
   'orgMasterRosterPreview',
+  'contentInspect','contentRead','contentStage','contentReconcile','seriesStage','seriesReconcile','changeCommit','changeDiscard','sharedSelect','sharedList','sharedLoad','sharedCancel','sharedClose',
 ]);
 
 const schema = JSON.parse(readFileSync('xpi/schema.json', 'utf8'));
@@ -45,9 +46,23 @@ test('Набор функций ewsReader точно совпадает с эт�
   assertFunctionSet(functionNames(schema));
 });
 
-test('В схеме 106 функций, в том числе оба метода чтения вложений', () => {
+test('После 106 прежних функций: восемь проверяемых действий и пять методов общих календарей', () => {
+  const shared = [
+    ['sharedSelect', ['key', 'mode']], ['sharedList', []],
+    ['sharedLoad', ['opening', 'action', 'left', 'right', 'start', 'end']],
+    ['sharedCancel', ['opening', 'action']], ['sharedClose', []],
+  ].map(([name, fields]) => ({name, type: 'function', async: true,
+    parameters: fields.map(name => ({name, type: ['opening', 'action'].includes(name) ? 'integer' : 'string'})),
+  }));
+  assert.deepEqual(readerFunctions(schema).slice(106,114), [{'name': 'contentInspect', 'type': 'function', 'async': true, 'parameters': [{'name': 'key', 'type': 'string'}, {'name': 'id', 'type': 'string'}, {'name': 'revision', 'type': 'string'}]}, {'name': 'contentRead', 'type': 'function', 'async': true, 'parameters': [{'name': 'key', 'type': 'string'}, {'name': 'id', 'type': 'string'}, {'name': 'revision', 'type': 'string'}, {'name': 'list', 'type': 'string'}, {'name': 'index', 'type': 'integer'}]}, {'name': 'contentStage', 'type': 'function', 'async': true, 'parameters': [{'name': 'key', 'type': 'string'}, {'name': 'id', 'type': 'string'}, {'name': 'revision', 'type': 'string'}, {'name': 'list', 'type': 'string'}, {'name': 'kind', 'type': 'string'}, {'name': 'value', 'type': 'string'}]}, {'name': 'contentReconcile', 'type': 'function', 'async': true, 'parameters': [{'name': 'key', 'type': 'string'}, {'name': 'id', 'type': 'string'}]}, {'name': 'seriesStage', 'type': 'function', 'async': true, 'parameters': [{'name': 'key', 'type': 'string'}, {'name': 'id', 'type': 'string'}, {'name': 'revision', 'type': 'string'}, {'name': 'kind', 'type': 'string'}, {'name': 'value', 'type': 'string'}]}, {'name': 'seriesReconcile', 'type': 'function', 'async': true, 'parameters': [{'name': 'key', 'type': 'string'}, {'name': 'id', 'type': 'string'}]}, {'name': 'changeCommit', 'type': 'function', 'async': true, 'parameters': [{'name': 'token', 'type': 'string'}]}, {'name': 'changeDiscard', 'type': 'function', 'async': true, 'parameters': [{'name': 'token', 'type': 'string'}]}]);
+  assert.deepEqual(readerFunctions(schema).slice(114), shared);
+  assert.deepEqual(schema.map(s => s.namespace), ['ewsReader']);
+  assert.deepEqual(schema[0].events, [{name: 'onBindingsChanged', type: 'function', parameters: []}]);
+});
+
+test('В схеме 119 функций, в том числе оба метода чтения вложений', () => {
   const names = functionNames(schema);
-  assert.equal(names.length, 106, 'Количество функций ewsReader');
+  assert.equal(names.length, 119, 'Количество функций ewsReader');
   assert.ok(names.includes('meetAttachment'), 'В схеме нет meetAttachment');
   assert.ok(names.includes('meetAttachmentMail'), 'В схеме нет meetAttachmentMail');
 });

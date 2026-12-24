@@ -117,15 +117,6 @@ var OccurrenceController = class extends OrganizerController {
     const recipients=aud==='SendToNone'?[]:master.guests;
     return this.remember({key,binding:b,bindingGen:ctx.bindingGen,kind:'occCancel',...identity,index:hit.index,date:input.date,audience:aud,old:{start:seen.start,end:seen.end}},
       {kind:'occCancel',owner:b.email,subject:master.subject,date:input.date,index:hit.index,old:{start:seen.start,end:seen.end},audience:aud,recipients,notify:aud!=='SendToNone'});}
-  rememberOccurrenceSend(p,view){
-    if(p.kind!=='occCancel')return super.rememberOccurrenceSend(p,view);
-    // Для DeleteItem время не меняется. Не применяем запрет на all-day только к детали
-    // отменяемого экземпляра; проверки прав, версии и состава остаются общими.
-    const cancellation=Object.create(this,{orgDetail:{value:async(ctx,id)=>{
-      const d=await this.orgDetail(ctx,id);
-      return id===p.occId&&d.allDay===true?{...d,allDay:false}:d;
-    }}});
-    return super.rememberOccurrenceSend.call(cancellation,p,view);}
   submit(p){return ['occurrence','occCancel'].includes(p.kind)?this.occSubmit(p):super.submit(p);}
   async occWriteChecked(b,edit,check){
     if(!check)return this.journal(b,entries=>{edit(entries);return {write:true};});
@@ -157,7 +148,9 @@ var OccurrenceController = class extends OrganizerController {
     const prev=await this.get(b,sig,check);check?.();
     // Проверяем alias до очистки старых квитанций: под ним не должно быть даже просроченного sent.
     const pend=await this.withJournalQueue(b.hash,async()=>{
-      check?.();const entries=await this.h.readJournal(b);check?.();return entries[alias]||null;
+      check?.();const entries=await this.h.readJournal(b);check?.();
+      if(Object.values(entries).some(e=>e?.state==='pending'&&e.feature==='series'&&e.item===p.id))this.fail('OccurrenceUncertain');
+      return entries[alias]||null;
     });check?.();
     if(pend&&(pend.state!=='pending'||pend.sig!==sig||pend.occId!==p.occId||!pend.occCk||pend.occCk!==p.occCk||pend.recurrenceId!==p.recurrenceId||pend.folder!==p.folder))this.fail('OccurrenceUncertain');
     // Запись из предыдущего сеанса может скрывать принятый ACK. Снять её может только occRecover.
@@ -178,6 +171,15 @@ var OccurrenceController = class extends OrganizerController {
     if(before.occ.start!==p.old.start||before.occ.end!==p.old.end)this.fail('Stale');
     // ACK без квитанции или неизвестный исход POST: прежнее состояние не разрешает повтор.
     if(locked)this.fail('OccurrenceUncertain');
+    if(p.audience==='SendToAllAndSaveCopy'){
+      const {series,roster}=await this.occurrenceDetails(ctx,p,before.master,before.occ);check?.();
+      if(series.mine!=='Organizer')this.fail('NotOrganizer');
+      if(series.allDay!==false)this.fail('OrganizerAllDay');
+      if(series.meeting!==true||series.sent!==true||series.cancelled!==false)this.fail('NotSentMeeting');
+      if((cancel?series.remove:series.modify)!==true)this.fail('OrganizerRights');
+      // Даже совпадающие между собой составы могли измениться после предпросмотра.
+      if(JSON.stringify(roster)!==JSON.stringify(p.roster))this.fail('RosterInvalid');
+    }
     const record={state:'pending',at:Date.now(),orgOp:cancel?'occCancel':'occChange',item:p.id,ck:p.ck,folder:p.folder,occId:p.occId,occCk:p.occCk,recurrenceId:p.recurrenceId,index:p.index,date:p.date,title:before.master.subject.slice(0,255),old:p.old,expected:cancel?null:p.change,sig,audience:p.audience,session:this.session};
     /* Одна операция — одна запись ожидания (как в organizer-пути): блокировка хранится под
        alias, а квитанция под sig появляется только после ACK. Иначе список «результат не подтверждён»

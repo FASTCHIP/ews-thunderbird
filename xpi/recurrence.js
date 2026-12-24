@@ -53,7 +53,7 @@ var Recurrence = (() => {
   }
   function build(pattern) {
     const r = check(pattern), {type,interval} = pattern;
-    if(!['Daily','Weekly','AbsoluteMonthly'].includes(type)) fail('InvalidPattern');
+    if(type.endsWith('Yearly')&&interval!==1) fail('InvalidPattern');
     const tag = (name, value) => `<t:${name}>${value}</t:${name}>`;
     let rule = tag('Interval', interval);
     if(type === 'Weekly') {
@@ -61,6 +61,11 @@ var Recurrence = (() => {
       // Имя элемента EWS совпадает с тем, которое читает MeetingWire.
       rule += tag('DaysOfWeek', pattern.days.join(' ')) + tag('FirstDayOfWeek', pattern.firstDay);
     } else if(type === 'AbsoluteMonthly') rule += tag('DayOfMonth', pattern.dayOfMonth);
+    else if(type==='AbsoluteYearly')rule=tag('DayOfMonth',pattern.dayOfMonth)+tag('Month',pattern.month);
+    else if(type==='RelativeMonthly'||type==='RelativeYearly'){
+      rule=(type==='RelativeMonthly'?rule:'')+tag('DaysOfWeek',pattern.days[0])+tag('DayOfWeekIndex',pattern.index);
+      if(type==='RelativeYearly')rule+=tag('Month',pattern.month);
+    }
     const start = tag('StartDate', r.start);
     const bounds = r.kind === 'none' ? tag('NoEndRecurrence', start) : r.kind === 'count'
       ? tag('NumberedRecurrence', start + tag('NumberOfOccurrences', r.count))
@@ -122,6 +127,17 @@ var Recurrence = (() => {
     }
     return out;
   }
+  /* Первые даты по шаблону без серверных исключений. Ограничиваем число
+     экземпляров внутри expand, а включительную дату конца задаём окном. */
+  function nextDates(pattern, limit = 3) {
+    if(!Number.isInteger(limit) || limit < 1 || limit > 10) fail('InvalidLimit');
+    const r = check(pattern);
+    if(pattern.type.endsWith('Yearly')&&pattern.interval!==1) fail('InvalidPattern');
+    if(pattern.type === 'Weekly' && pattern.days.includes(undefined)) fail('InvalidPattern');
+    const count = r.kind === 'count' ? Math.min(limit, r.count) : limit;
+    const range = {kind:'count', start:r.start, count};
+    return expand({...pattern, range}, r.start, r.kind === 'date' ? r.end : '9999-12-31');
+  }
   /* Местное настенное время в зоне zoneId → момент UTC. zones — словарь Windows-имя → IANA
      (по умолчанию EwsZones из zones.js). Повторяющийся час даёт два кандидата: возвращается
      более ранний с ambiguous=true; несуществующий час — ошибка InvalidLocalTime. */
@@ -166,5 +182,5 @@ var Recurrence = (() => {
       return { date:o.date, index:o.index, start:t.iso, end:new Date(Date.parse(t.iso) + (me - ms)).toISOString(), ambiguous:t.ambiguous };
     });
   }
-  return { check, build, expand, localToUtc, utcToWall, seriesSlots };
+  return { check, build, expand, nextDates, localToUtc, utcToWall, seriesSlots };
 })();

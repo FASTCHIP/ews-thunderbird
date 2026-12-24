@@ -7,7 +7,7 @@ const vm=require('node:vm');
 
 const source=name=>readFileSync(`xpi/${name}`,'utf8');
 const helpers=['zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller',
- 'organizer-controller','occurrence-controller'].map(name=>source(name+'.js')).join('\n;\n');
+ 'recurrence-exceptions','recurrence-master-view','organizer-controller','occurrence-controller'].map(name=>source(name+'.js')).join('\n;\n');
 const apiSource=source('api.js').replace('/* @ews:static-helpers */',()=>helpers);
 const key='binding',owner='owner@example.invalid',guest='guest@example.invalid',folder='calendar';
 const endpoint='https://ews.example.invalid/EWS/Exchange.asmx';

@@ -397,10 +397,13 @@ verify('API: точный новый текст, остальные байты �
     // a131: только обзор переноса с одной текстовой правкой и локальный отзыв.
     // a134: сверка неподтверждённого переноса с одной текстовой правкой без повторной записи.
     // a145: адресный поиск личной попытки в одном снимке, без записи.
-    '4b6760cf74aca36fd80ef29b58d3e332c85bed33d268946d60229fba2f1c1116','байты api.js без ProposeAllDay и AllDayUnsupported');
+    // a180: фабрика, контекст с пятью методами и освобождение при остановке.
+    // a181: адресное уведомление при отзыве, проверка и закрытие контекстов.
+    // a209: проекция дат серии в ReaderMeetingController без новых методов getAPI.
+    'bc5ca11e73d6a861fa6603f3c08e19dfcf83f25708a689717623dc14335161dd','байты api.js без ProposeAllDay и AllDayUnsupported');
 },[
   ['точный текст API','api',apiEntry,"ProposeAllDay:'Другой текст.',"],
-  ['публичный набор API','api','getAPI(context){return {ewsReader:{','getAPI(context){return {ewsReader:{extra(){},'],
+  ['публичный набор API','api','return {ewsReader:{','return {ewsReader:{extra(){},'],
   ['байты api.js без ProposeAllDay и AllDayUnsupported','api','Exchange не разрешает предлагать другое время для этой встречи',
     'Exchange запрещает предлагать другое время для этой встречи']
 ]);

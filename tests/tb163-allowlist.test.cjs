@@ -34,8 +34,10 @@ function setup(version){
 
 // В TB163 остаются доступны чтение календаря и вложений, адресная книга и планирование (README).
 // Операции взяты из вызовов в core.js, meeting-controller.js, organizer-controller.js
-// и occurrence-controller.js. CreateAttachment и DeleteAttachment не вызываются:
-// meeting-wire.js упоминает их лишь при проверке XML.
+// и occurrence-controller.js. В item-actions.js доступны ещё две операции, только до TB163.
+for(const op of ['CreateAttachment','DeleteAttachment'])test(`TB163: ${op} отклоняется до fetch`,async()=>{
+ const io=setup('163.0');await assert.rejects(io.call(op),io.unavailable);assert.equal(io.fetchCount(),0);
+});
 for(const [feature,ops] of [
   ['чтение календаря',['GetFolder','FindItem','GetItem']],
   ['чтение вложений',['GetAttachment']],

@@ -16,7 +16,7 @@ async function harness(){
  const node=tag=>({tag,children:[],parent:null,value:'',textContent:'',disabled:false,hidden:false,dataset:{},
   get isConnected(){return this===$('controls')||!!this.parent?.isConnected;},
   contains(item){return this===item||this.children.some(child=>child.contains(item));},
-  closest(){return this.tag==='button'?this:null;},
+  closest(selector){return selector.split(',').some(s=>s===this.tag||s==='#'+this.id)?this:this.parent?.closest(selector);},
   setAttribute(){},removeAttribute(){},
   append(...nodes){for(const item of nodes){item.parent=this;this.children.push(item);}},
   replaceChildren(...nodes){for(const item of [...this.children])item.remove();this.append(...nodes);},

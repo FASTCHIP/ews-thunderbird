@@ -149,6 +149,9 @@ var MeetingWire = (() => {
       required.every(k=>Object.hasOwn(obj,k))&&Reflect.ownKeys(obj).every(k=>required.includes(k)||optional.includes(k));
     const type=v?.type,interval=v?.interval,fields=['type','interval','range'];
     if(type==='Weekly')fields.push('days');else if(type==='AbsoluteMonthly')fields.push('dayOfMonth');
+    else if(type==='RelativeMonthly')fields.push('days','index');
+    else if(type==='AbsoluteYearly')fields.push('dayOfMonth','month');
+    else if(type==='RelativeYearly')fields.push('days','index','month');
     else if(type!=='Daily')bad('InvalidRecurrence');
     if(!enabled(v,fields))bad('InvalidRecurrence');
     const r=v.range,kind=r?.kind,bounds=['kind'];
@@ -159,9 +162,17 @@ var MeetingWire = (() => {
     if(type==='Weekly'){
       if(!Array.isArray(v.days)||v.days.length<1||v.days.length>7)bad('InvalidRecurrence');
       out.days=Array.from(v.days);out.firstDay='Monday';
-    }else if(type==='AbsoluteMonthly')out.dayOfMonth=v.dayOfMonth;
+    }else if(type==='AbsoluteMonthly'||type==='AbsoluteYearly')out.dayOfMonth=v.dayOfMonth;
+    else if(type==='RelativeMonthly'||type==='RelativeYearly'){
+      if(!Array.isArray(v.days)||v.days.length!==1)bad('InvalidRecurrence');
+      out.days=[v.days[0]];out.index=v.index;
+    }
+    if(type.endsWith('Yearly')){if(interval!==1)bad('InvalidRecurrence');out.month=v.month;}
     out.range={kind,start,...(kind==='count'?{count:r.count}:kind==='date'?{end:r.end}:{})};
-    try{Recurrence.check(out);}catch(e){if(e.code==='InvalidPattern'||e.code==='InvalidRange')bad('InvalidRecurrence');throw e;}
+    try{
+      Recurrence.check(out);
+      if((type==='RelativeMonthly'||type.endsWith('Yearly'))&&Recurrence.expand(out,start,start)[0]?.date!==start)bad('InvalidRecurrence');
+    }catch(e){if(e.code==='InvalidPattern'||e.code==='InvalidRange')bad('InvalidRecurrence');throw e;}
     return out;
   }
   function invitationTimeZone(v){
@@ -502,6 +513,13 @@ var MeetingWire = (() => {
   function personalModifyRequest(id){
     return personalItemRequest(id,null,[...personalFields,'item:EffectiveRights']);
   }
+  // Only for the read-only content view. Text is a projection, never proof
+  // of native format. Writes still require Best + explicit Modify + NativeBody.
+  function personalContentRequest(id){
+    return personalItemRequest(id,'Text',[...personalFields,'item:EffectiveRights','item:Body']);
+  }
+  function personalContentRead(parser,xml){return readPersonalItem(parser,xml,true,false,false,'Read');}
+  function personalContentFolder(parser,xml){return readPersonalFolder(parser,xml,'Read');}
   function personalDescriptionRequest(id){
     // Best не доказывает исходный формат хранения на сервере.
     return personalItemRequest(id,'Best',[...personalFields,'item:EffectiveRights','item:Body']);
@@ -904,19 +922,29 @@ var MeetingWire = (() => {
   const shapeOf = Object.freeze({DailyRecurrence:'Daily',WeeklyRecurrence:'Weekly',AbsoluteMonthlyRecurrence:'AbsoluteMonthly',RelativeMonthlyRecurrence:'RelativeMonthly',AbsoluteYearlyRecurrence:'AbsoluteYearly',RelativeYearlyRecurrence:'RelativeYearly'});
   function srange(v){if(typeof v!=='string'||!/^\d{4}-\d\d-\d\d$/.test(v)||new Date(v+'T00:00:00.000Z').toISOString().slice(0,10)!==v)bad('InvalidResponse');return v;}
   function sint(v,lo,hi){if(typeof v!=='string'||!/^\d{1,3}$/.test(v))bad('InvalidResponse');const n=Number(v);if(n<lo||n>hi)bad('InvalidResponse');return n;}
-  function recurrence(el){const found=patterns.filter(n=>kids(el,t,n).length);if(found.length!==1)bad('InvalidResponse');const name=found[0],p=kids(el,t,name)[0];
-    const out={type:shapeOf[name],interval:sint(txt(p,'Interval',8),1,999)};
-    const days=single=>{const raw=txt(p,'DaysOfWeek',64).split(/\s+/).filter(Boolean);if(!raw.length||raw.length>7||new Set(raw).size!==raw.length||raw.some(d=>!weekdays.includes(d))||(single&&raw.length!==1))bad('InvalidResponse');return raw;};
-    const pick=(tag,set)=>{const v=txt(p,tag,16);if(!set.includes(v))bad('InvalidResponse');return v;};
+  function recurrence(el){
+    const oneOf=names=>{const nodes=names.flatMap(n=>kids(el,t,n));if(nodes.length!==1)bad('InvalidResponse');return nodes[0];};
+    const p=oneOf(patterns),name=p.localName;
+    const b=oneOf(['NoEndRecurrence','EndDateRecurrence','NumberedRecurrence']);
+    const scalar=(parent,tag)=>{
+      const field=one(parent,t,tag);
+      if(field.children.length)bad('InvalidResponse');
+      return field.textContent;
+    };
+    const annual=name==='AbsoluteYearlyRecurrence'||name==='RelativeYearlyRecurrence';
+    const out={type:shapeOf[name],interval:annual&&![...p.children].some(n=>n.localName==='Interval')?1:sint(scalar(p,'Interval'),1,999)};
+    if(annual&&out.interval!==1)bad('InvalidResponse');
+    const days=single=>{const raw=scalar(p,'DaysOfWeek').split(/\s+/).filter(Boolean);if(!raw.length||raw.length>7||new Set(raw).size!==raw.length||raw.some(d=>!weekdays.includes(d))||(single&&raw.length!==1))bad('InvalidResponse');return raw;};
+    const pick=(tag,set)=>{const v=scalar(p,tag);if(!set.includes(v))bad('InvalidResponse');return v;};
     if(name==='WeeklyRecurrence'){out.days=days(false);out.firstDay=pick('FirstDayOfWeek',weekdays);}
-    else if(name==='AbsoluteMonthlyRecurrence')out.dayOfMonth=sint(txt(p,'DayOfMonth',4),1,31);
+    else if(name==='AbsoluteMonthlyRecurrence')out.dayOfMonth=sint(scalar(p,'DayOfMonth'),1,31);
     else if(name==='RelativeMonthlyRecurrence'){out.days=days(true);out.index=pick('DayOfWeekIndex',indexes);}
-    else if(name==='AbsoluteYearlyRecurrence'){out.dayOfMonth=sint(txt(p,'DayOfMonth',4),1,31);out.month=pick('Month',months);}
+    else if(name==='AbsoluteYearlyRecurrence'){out.dayOfMonth=sint(scalar(p,'DayOfMonth'),1,31);out.month=pick('Month',months);}
     else if(name==='RelativeYearlyRecurrence'){out.days=days(true);out.index=pick('DayOfWeekIndex',indexes);out.month=pick('Month',months);}
-    const bounds=['NoEndRecurrence','EndDateRecurrence','NumberedRecurrence'].filter(n=>kids(el,t,n).length);if(bounds.length!==1)bad('InvalidResponse');const b=kids(el,t,bounds[0])[0],start=srange(txt(b,'StartDate',16));
-    if(bounds[0]==='NoEndRecurrence')out.range={kind:'none',start};
-    else if(bounds[0]==='EndDateRecurrence'){const end=srange(txt(b,'EndDate',16));if(end<start)bad('InvalidResponse');out.range={kind:'date',start,end};}
-    else out.range={kind:'count',start,count:sint(txt(b,'NumberOfOccurrences',8),1,999)};
+    const start=srange(scalar(b,'StartDate'));
+    if(b.localName==='NoEndRecurrence')out.range={kind:'none',start};
+    else if(b.localName==='EndDateRecurrence'){const end=srange(scalar(b,'EndDate'));if(end<start)bad('InvalidResponse');out.range={kind:'date',start,end};}
+    else out.range={kind:'count',start,count:sint(scalar(b,'NumberOfOccurrences'),1,999)};
     return out;}
   const sfields=['item:ParentFolderId','item:Subject','calendar:Start','calendar:End','calendar:IsAllDayEvent','calendar:IsCancelled','calendar:IsMeeting','calendar:CalendarItemType','calendar:IsRecurring','calendar:UID','calendar:Organizer','calendar:RequiredAttendees','calendar:OptionalAttendees','calendar:Resources','calendar:Location','calendar:StartTimeZone','calendar:EndTimeZone','calendar:SeriesId','calendar:RecurrenceId','calendar:Recurrence','calendar:ModifiedOccurrences','calendar:DeletedOccurrences'];
   /* Контракт времени: start/end/recurrenceId возвращаются как текст сервера; запрос всегда несёт
@@ -946,12 +974,16 @@ var MeetingWire = (() => {
     const blocks=kids(it,t,'Recurrence');if(blocks.length>1)bad('InvalidResponse');const pattern=blocks.length?recurrence(blocks[0]):null;
     if(itemType==='RecurringMaster'&&!pattern)bad('InvalidResponse');
     if(itemType!=='RecurringMaster'&&pattern)bad('InvalidResponse');
+    const zoneId=tag=>{const zones=kids(it,t,tag);if(zones.length>1)bad('InvalidResponse');return zones[0]?.getAttribute('Id')||'';};
     const mail=x=>{const box=kids(x,t,'Mailbox')[0],route=txt(box,'RoutingType',12);return !route||route.toUpperCase()==='SMTP'?Ews.mail(txt(box,'EmailAddress',255)):'';};
     const guests=[],resources=[];for(const f of ['RequiredAttendees','OptionalAttendees','Resources'])for(const x of kids(kids(it,t,f)[0],t,'Attendee')){const a=mail(x);if(a){guests.push(a);if(f==='Resources')resources.push(a);}}
-    const modified=kids(kids(it,t,'ModifiedOccurrences')[0],t,'Occurrence'),deleted=kids(kids(it,t,'DeletedOccurrences')[0],t,'DeletedOccurrence');
+    const exceptionBox=tag=>{const boxes=kids(it,t,tag);if(boxes.length>1)bad('InvalidResponse');return boxes[0];};
+    const modifiedBox=exceptionBox('ModifiedOccurrences'),deletedBox=exceptionBox('DeletedOccurrences');
+    const modified=kids(modifiedBox,t,'Occurrence'),deleted=kids(deletedBox,t,'DeletedOccurrence');
+    const exceptionLists={modified:!!modifiedBox,deleted:!!deletedBox};
     const modifiedDates=modified.slice(0,50).map(entry=>exceptionDate(entry,kids(entry,t,'OriginalStart').length?'OriginalStart':'Start')).filter(d=>d!==null);
     const deletedDates=deleted.slice(0,50).map(entry=>exceptionDate(entry,'Start')).filter(d=>d!==null);
-    return {id,ck,folder,itemType,seriesId,recurrenceId,uid:txt(it,'UID',2048),subject:txt(it,'Subject',255),start:txt(it,'Start',64),end:txt(it,'End',64),allDay:txt(it,'IsAllDayEvent',8)==='true',cancelled:txt(it,'IsCancelled',8)==='true',isMeeting:txt(it,'IsMeeting',8)==='true',organizer:mail(kids(it,t,'Organizer')[0]),guests:[...new Set(guests)].sort(),resources:[...new Set(resources)].sort(),location:txt(it,'Location',255),startTz:kids(it,t,'StartTimeZone')[0]?.getAttribute('Id')||'',endTz:kids(it,t,'EndTimeZone')[0]?.getAttribute('Id')||'',recurrence:pattern,exceptions:{modified:modified.length,deleted:deleted.length},modifiedDates,deletedDates};}
+    return {id,ck,folder,itemType,seriesId,recurrenceId,uid:txt(it,'UID',2048),subject:txt(it,'Subject',255),start:txt(it,'Start',64),end:txt(it,'End',64),allDay:txt(it,'IsAllDayEvent',8)==='true',cancelled:txt(it,'IsCancelled',8)==='true',isMeeting:txt(it,'IsMeeting',8)==='true',organizer:mail(kids(it,t,'Organizer')[0]),guests:[...new Set(guests)].sort(),resources:[...new Set(resources)].sort(),location:txt(it,'Location',255),startTz:zoneId('StartTimeZone'),endTz:zoneId('EndTimeZone'),recurrence:pattern,exceptions:{modified:modified.length,deleted:deleted.length},...(itemType==='RecurringMaster'?{exceptionLists}:{}),modifiedDates,deletedDates};}
   /* Запись серии (P2, строка 09). Один экземпляр адресуется по схеме EWS: OccurrenceItemId
      с идентификатором и ChangeKey мастера (ChangeKey общий для мастера и всех экземпляров)
      и InstanceIndex — номером с 1 во всей серии, а не в показанном окне. Изменение и отмена
@@ -1059,5 +1091,5 @@ var MeetingWire = (() => {
   function cancelOccurrenceAck(parser,xml,expected){const msg=deleteMessage(parser,xml),items=kids(msg,m,'Items');
     const els=items.length===1?items[0].children:[],it=els.length===1?els[0]:null;
     return occurrenceProof(it?.namespaceURI===t&&['CalendarItem','ItemId'].includes(it.localName)?it:null,expected);}
-  return {draft,personalDraft,proposal,comment,create,personal,reply,response,folderRequest,parseFolder,detailsRequest,details,invitationDays,attachments,attachmentRequest,parseAttachment,attachmentWrites,parseWrite,personalSubjectUpdate,personalSubjectAck,personalLocationUpdate,personalDetailsUpdate,personalBusyUpdate,personalSensitivityUpdate,personalCategoriesUpdate,personalReminderUpdate,personalTimeUpdate,personalScheduleUpdate,personalSchedulePairUpdate,personalDaysUpdate,personalReadRequest,personalRead,personalModifyFolderRequest,personalModifyFolder,personalModifyRequest,personalModifyRead,personalDescriptionRequest,personalDescriptionRead,personalDeleteFolder,personalDeleteRead,personalDeleteRequest,personalDeleteAck,personalDeleteMissing,personalCheckRequest,personalCheck,getAttachmentRequest,personalAttachmentContent,seriesRequest,series,masterFields,masterChange,masterRosterChange,scope,occurrenceId,occurrenceReadRequest,occurrenceChange,cancelOccurrence,occurrence,occurrenceAck,occurrenceRead,deleteAck,cancelOccurrenceAck,find,found,syncRequest,parseSync,messageId,address};
+  return {draft,personalDraft,proposal,comment,create,personal,reply,response,folderRequest,parseFolder,detailsRequest,details,invitationDays,attachments,attachmentRequest,parseAttachment,attachmentWrites,parseWrite,personalSubjectUpdate,personalSubjectAck,personalLocationUpdate,personalDetailsUpdate,personalBusyUpdate,personalSensitivityUpdate,personalCategoriesUpdate,personalReminderUpdate,personalTimeUpdate,personalScheduleUpdate,personalSchedulePairUpdate,personalDaysUpdate,personalReadRequest,personalRead,personalModifyFolderRequest,personalModifyFolder,personalModifyRequest,personalModifyRead,personalDescriptionRequest,personalDescriptionRead,personalContentRequest,personalContentRead,personalContentFolder,personalDeleteFolder,personalDeleteRead,personalDeleteRequest,personalDeleteAck,personalDeleteMissing,personalCheckRequest,personalCheck,getAttachmentRequest,personalAttachmentContent,seriesRequest,series,masterFields,masterChange,masterRosterChange,scope,occurrenceId,occurrenceReadRequest,occurrenceChange,cancelOccurrence,occurrence,occurrenceAck,occurrenceRead,deleteAck,cancelOccurrenceAck,find,found,syncRequest,parseSync,messageId,address};
 })();

@@ -288,7 +288,7 @@ check('Байтовые снимки: карта сообщений и оста�
   assert.equal(sha(mapSource),'4364e429180755db056c4f8b8dc3d08844786559d00ef1e3491d2808488819f0','UTF-8 карты meetCall');
   const rest=swap(swap(source,'const msg={'+allDayEntry,'const msg={'),`ProposeAllDay:'${dayMessage}',`,'');
   const reviewed=read('tests/qa-grid184-review.test.cjs');
-  const digest='4b6760cf74aca36fd80ef29b58d3e332c85bed33d268946d60229fba2f1c1116';
+  const digest='bc5ca11e73d6a861fa6603f3c08e19dfcf83f25708a689717623dc14335161dd';
   assert.ok(reviewed.includes(`'${digest}','байты api.js без ProposeAllDay и AllDayUnsupported'`));
   assert.equal(sha(rest),digest,'снимок остатка grid184');
   const h=setup(changes);

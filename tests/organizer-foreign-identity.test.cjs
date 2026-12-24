@@ -57,7 +57,17 @@ async function submitOccurrence(view, ack) {
       item: {ck: p.occCk, allDay: false, ...old}, occ: {ck: p.occCk, allDay: false, ...old}}),
     occItem: async () => { calls.push(['GetItem']); },
   });
+  // Здесь проверяется обработка ACK, а полный состав — в occurrence-isolation.
+  const checks = [];
+  if (cancel) p.roster = ['Required guest@dept.invalid'];
+  ctl.occurrenceDetails = async (io, intent) => {
+    assert.equal(intent, p);
+    checks.push([io.b.key, intent.occId, intent.id, calls.length]);
+    return {series: {mine: 'Organizer', remove: true, allDay: false, meeting: true, sent: true, cancelled: false},
+      roster: ['Required guest@dept.invalid']};
+  };
   const result = await ctl.occSubmit(p);
+  assert.deepEqual(checks, cancel ? [[owner, 'o2', 'm1', 0]] : []);
   assert.deepEqual(calls, [[op, 'request']]);
   return result;
 }

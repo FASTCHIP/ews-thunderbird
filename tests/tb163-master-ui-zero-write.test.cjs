@@ -5,10 +5,19 @@ const {readFileSync}=require('node:fs');
 const {createHash}=require('node:crypto');
 const vm=require('node:vm');
 
-const source=name=>readFileSync(`xpi/${name}`,'utf8');
-const helpers=['zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller',
- 'organizer-controller','occurrence-controller'].map(name=>source(name+'.js')).join('\n;\n');
-const apiSource=source('api.js').replace('/* @ews:static-helpers */',()=>helpers);
+const {join}=require('node:path');
+const xpiDir=process.env.EWS_SERIES_XPI_DIR;
+if(xpiDir!==undefined)assert.ok(xpiDir.trim(),'Не задан каталог EWS_SERIES_XPI_DIR');
+const filename=name=>join(xpiDir??'xpi',name);
+const source=name=>readFileSync(filename(name),'utf8');
+const apiText=source('api.js'),marker='/* @ews:static-helpers */';
+if(xpiDir!==undefined)assert.ok(!apiText.includes(marker),'В XPI ожидается собранный api.js');
+const apiSource=xpiDir!==undefined?apiText:apiText.replace(marker,()=>[
+ 'zones','core','recurrence','meeting-wire','organizer-wire','meeting-controller',
+ 'recurrence-exceptions','recurrence-master-view','organizer-controller','occurrence-controller'
+].map(name=>source(name+'.js')).join('\n;\n'));
+const html=source('meetings.html');
+assert.match(html,/<script\s+src="organizer-ui\.js"[^>]*>[\s\S]*<script\s+src="meetings\.js"/);
 const key='binding',owner='owner@example.invalid',guest='guest@example.invalid';
 const endpoint='https://ews.example.invalid/EWS/Exchange.asmx',folder='calendar';
 const row='series-occurrence',master='series-master',date='2030-07-01';
@@ -30,7 +39,7 @@ function page(){
   append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
   getAttribute(name){return attrs[name]??null;},setAttribute(name,value){attrs[name]=value;},
   removeAttribute(name){delete attrs[name];},addEventListener(){}});
- for(const [,raw] of source('meetings.html').matchAll(/<[a-z][\w-]*\b([^<>]*)>/gi)){
+ for(const [,raw] of html.matchAll(/<[a-z][\w-]*\b([^<>]*)>/gi)){
   const attrs=Object.fromEntries([...raw.matchAll(/\s([\w-]+)(?:="([^"]*)")?/g)]
    .map(([,name,value])=>[name,value??'']));
   if(attrs.id)nodes.set(attrs.id,element(attrs));
@@ -108,7 +117,7 @@ function setup(version){
    readJSON:async path=>JSON.parse(files.get(path)),write:async(path,bytes)=>{
     writes.push(path);files.set(path,new TextDecoder().decode(bytes));
    }}});
- vm.runInContext(apiSource,env,{filename:'xpi/api.js'});
+ vm.runInContext(apiSource,env,{filename:filename('api.js')});
  const {Ews:E,OccurrenceController}=vm.runInContext('makeEwsRuntime()',env);
  const respond=exchange(E);
  const reader=Object.assign(new env.ewsReader(),{E,closed:false,initPromise:Promise.resolve(),
@@ -127,8 +136,8 @@ function setup(version){
  const note=/^function externalNote\(v\)\{[\s\S]*?^\}$/m.exec(source('meetings.js'));
  assert.ok(note,'В meetings.js не найдена функция externalNote');
  env.knownDomains=null;
- vm.runInContext(note[0],env,{filename:'xpi/meetings.js'});
- vm.runInContext(source('organizer-ui.js'),env,{filename:'xpi/organizer-ui.js'});
+ vm.runInContext(note[0],env,{filename:filename('meetings.js')});
+ vm.runInContext(source('organizer-ui.js'),env,{filename:filename('organizer-ui.js')});
  const ui=env.OrganizerUI;
  async function open(warning){
   $('writeWarning').textContent=warning;
@@ -211,6 +220,7 @@ test('TB163: прямые preview и confirm отказывают до SOAP, т�
  const {stamp}=await h.api.orgInspect(key,row);
  const codes=[],messages=[];
  const capture=error=>{codes.push(error.code);messages.push(error.message);return rejectsBeta(error);};
+ assertTransport(h,inspectReads);
  h.clearTransport();
  await assert.rejects(h.api.orgMasterPreview(key,master,stamp,draft),capture);
  assert.equal(h.ctl.previews.size,0);
@@ -235,6 +245,7 @@ test('TB163: даже действующий токен мастера не ра
  assert.equal(entry?.kind,'masterChange');
  h.appinfo.version='163.0';
  const rejectsBeta=betaRejection(await warningFor(h));
+ assertTransport(h,[...inspectReads,...masterReads]);
  h.clearTransport();
  await assert.rejects(h.api.orgMasterConfirm(view.token),rejectsBeta);
  assert.equal(h.ctl.previews.size,1);
@@ -250,6 +261,7 @@ test('TB140: тот же пользовательский путь отправ�
  const {stamp}=await h.api.orgInspect(key,row);
  await h.open(writeWarning);
  assert.equal(h.$(previewButton).disabled,false);
+ assertTransport(h,[...inspectReads,...inspectReads]);
  h.clearTransport();
  const before=h.calls.length;
  await h.click(previewButton);

@@ -119,9 +119,55 @@ async function inNewYork(fn){
  }finally{
   process.env.TZ=previous??originalZone;
   if(previous===undefined)delete process.env.TZ;
+  assert.equal(process.env.TZ,previous);
   assert.equal(zone(),originalZone);
  }
 }
+
+// Проверяем местное время формы, а не зону мастера (UTC) и не дату исходного слота.
+for(const [day,bad,from,to,utcStart,utcEnd,message] of [
+ ['2026-03-08','02:30','01:30','03:45','06:30','07:45',
+  'Недопустимое местное время (возможен переход часов).'],
+ ['2026-11-01','01:30','00:30','02:45','04:30','07:45',
+  'Это местное время встречается дважды при переводе часов. Укажите время до или после повторяющегося часа — иначе встреча может попасть на час раньше или позже.']
+])for(const field of ['occStart','occEnd'])test(`местное время экземпляра: ${field} ${day} ${bad} и исправление`,()=>inNewYork(async()=>{
+ const h=await harness(),{$}=h;
+ const notice=$('occMessage');
+ notice.getAttribute=name=>name==='role'?'status':null;
+ $('occDate').value=date;
+ $('occAudience').value='SendToNone';
+ $('occStart').value=`${day}T${from}`;
+ $('occEnd').value=`${day}T${to}`;
+ const valid=$(field).value;
+ $(field).value=`${day}T${bad}`;
+ await $('occPreview').onclick();
+ assert.equal($('controls').hidden,false);
+ assert.equal($('occBox').open,true);
+ assert.equal(notice.hidden,false);
+ assert.equal(notice.textContent,message);
+ assert.equal($('review').hidden,true);
+ assert.equal($('reviewText').textContent,'');
+ await $('send').onclick();
+ assert.deepEqual(h.calls,listing);
+ assert.deepEqual(h.ews,[]);
+ assert.deepEqual(h.writes,[]);
+
+ $(field).value=valid;
+ await $('occPreview').onclick();
+ const change={start:`${day}T${utcStart}:00.000Z`,end:`${day}T${utcEnd}:00.000Z`};
+ const expected=[...listing,['refresh',owner],['orgList',owner],['occPreview',owner,id,{scope:'occurrence',date,audience:'SendToNone',change}]];
+ assert.deepEqual(h.calls,expected);
+ assert.equal($('review').hidden,false,notice.textContent);
+ assert.match($('reviewText').textContent,/только этого экземпляра/);
+ assert.deepEqual(h.writes,[]);
+ await $('cancel').onclick();
+ assert.equal($('review').hidden,true);
+ assert.equal($('controls').hidden,false);
+ assert.equal(notice.textContent,'Ничего не отправлено.');
+ await $('send').onclick();
+ assert.deepEqual(h.calls,expected);
+ assert.deepEqual(h.writes,[]);
+}));
 
 async function selectOnly(h,value){
  const select=h.$('orgEvent');

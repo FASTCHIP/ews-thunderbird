@@ -8,7 +8,7 @@ const calendar={kind:'calendar',id:'item-1'};
 const files=Array.from({length:6},(_,i)=>({kind:'file',id:`file-${i+1}`,name:`отчёт-${i+1}.txt`,size:5,type:'text/plain',inline:false,tooBig:false}));
 const payload=file=>({name:file.name,size:file.size,type:'text/plain',base64:'aGVsbG8='});
 
-async function harness({listed=files,transfer=async file=>payload(file),meetReply}={}){
+async function harness({listed=files,transfer=async file=>payload(file),meetReply,onURL}={}){
  const els=new Map(),events=new Map(),calls=[],created=[],revoked=[];
  let focused=null;
  const node=tag=>({tag,children:[],parent:null,value:'',textContent:'',disabled:false,hidden:false,dataset:{},attrs:{},
@@ -35,7 +35,7 @@ async function harness({listed=files,transfer=async file=>payload(file),meetRepl
   [...els.values()].flatMap(n=>[n,...descendants(n)]).filter(n=>n.tag==='button'):[]},
   location:{hash:'#ctx-fixture'},window:{addEventListener:(name,fn)=>events.set(name,fn)},browser:{ewsReader:api},
   RosterUI:{bind(){}},PlannerUI:{bind(){},clearResults(){}},OrganizerUI:{bind(){},reset(){}},atob,Blob,
-  URL:{createObjectURL(blob){const url='blob:fixture-'+created.length;created.push({url,blob});return url;},revokeObjectURL:url=>revoked.push(url)}});
+  URL:{createObjectURL(blob){const url='blob:fixture-'+created.length;created.push({url,blob});onURL?.(created.length-1);return url;},revokeObjectURL:url=>revoked.push(url)}});
  vm.runInContext(code,ctx);
  await new Promise(setImmediate);
  assert.equal(vm.runInContext('busy',ctx),false);
@@ -305,10 +305,35 @@ test('pagehide во время второй загрузки не оставля
  assert.equal(h.$('status').textContent,status);
 });
 
-test('поздний ответ вытесненного файла в той же встрече',{
- skip:'Во время загрузки выбор другого файла игнорируется: вытеснение без смены вида невозможно.'
-},()=>{});
+// Повторное открытие того же ID создаёт новый вид. Пока запрос выполняется
+// в прежнем виде, второй клик на другом файле по-прежнему не разрешён.
+test('поздний ответ вытесненного файла в той же встрече',async()=>{
+ const d=deferred(),[firstFile,secondFile]=files;
+ const h=await harness({transfer:async file=>file===firstFile?d.promise:payload(file)});
+ const [old,ignored]=h.buttons(),pending=old.onclick();
+ await ignored.onclick();assert.deepEqual(h.calls,[attachmentCall(firstFile)]);
+ h.$('event').value=calendar.id;await h.$('loadEvent').onclick();
+ const [fresh,second]=h.buttons();assert.notEqual(fresh,old);
+ second.focus();await second.onclick();
+ const link=readyLink(h,second,secondFile,0),status=h.$('status').textContent;
+ d.resolve(payload(firstFile));await pending;
+ assert.deepEqual(h.calls,[attachmentCall(firstFile),attachmentCall(secondFile)]);
+ assert.equal(h.created.length,1);assert.deepEqual(h.revoked,[]);
+ assert.equal(readyLink(h,second,secondFile,0),link);assert.equal(h.$('status').textContent,status);
+ h.leave();assert.deepEqual(h.revoked,[link.href]);
+});
 
-test('pagehide отзывает ещё действующий URL во время второй загрузки',{
- skip:'URL первой ссылки отзывается при запуске второй загрузки, до pagehide.'
-},()=>{});
+// Первая ссылка уже отозвана. В этот момент создан URL второго ответа,
+// но он ещё не передан в DOM. Проверяем выход непосредственно на этой границе.
+test('pagehide отзывает ещё действующий URL во время второй загрузки',async()=>{
+ const [firstFile,secondFile]=files;
+ let left=false;
+ const h=await harness({onURL:index=>{if(index===1){left=true;h.leave();}}});
+ const [first,second]=h.buttons();first.focus();await first.onclick();
+ const link=readyLink(h,first,firstFile,0);await second.onclick();
+ assert.equal(left,true);assert.equal(h.created.length,2);
+ assert.deepEqual(h.calls,[attachmentCall(firstFile),attachmentCall(secondFile)]);
+ assert.deepEqual(h.revoked,[link.href,h.created[1].url]);
+ assert.deepEqual(h.links(),[]);assert.deepEqual(h.buttons(),[]);
+ h.leave();assert.deepEqual(h.revoked,h.created.map(c=>c.url));
+});

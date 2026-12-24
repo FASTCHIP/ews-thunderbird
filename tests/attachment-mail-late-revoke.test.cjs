@@ -20,7 +20,7 @@ async function harness(){
   get isConnected(){return this===root||!!this.parent?.isConnected;},
   get textContent(){return this.text;},set textContent(text){this.text=text;if(id==='replyAttachmentsStatus'&&text)announcements.push(text);},
   contains(n){return this===n||this.children.some(child=>child.contains(n));},
-  closest(){return this.tag==='button'||this.tag==='a'?this:this.parent?.closest();},
+  closest(selector){return selector.split(',').some(s=>s===this.tag||s==='#'+this.id)?this:this.parent?.closest(selector);},
   setAttribute(name,value){this.attrs[name]=value;},removeAttribute(name){delete this.attrs[name];},
   insert(item,index){item.parent=this;this.children.splice(index,0,item);if(item.tag==='a')insertedLinks.push(item);},
   append(...nodes){for(const item of nodes)this.insert(item,this.children.length);},

@@ -116,11 +116,13 @@ test('из экземпляра читается связанный мастер
  }
 });
 
-test('границы по числу повторов и без даты окончания, отсутствие исключений',async()=>{
+test('границы по числу повторов и без даты окончания, отсутствие списков исключений',async()=>{
  for(const [bounds,range,label] of [['count',{kind:'count',start:day,count:5},'повторов: 5'],['none',{kind:'none',start:day},'без даты окончания']]){
   const h=fixture({[master]:{bounds,noExceptions:true}}),d=await h.inspect();
   assert.deepEqual(json(d.recurrence.range),range);assert.deepEqual(json(d.exceptions),{modified:0,deleted:0});
-  await h.open();assert.ok(h.$('orgAbout').textContent.includes(label));assert.match(h.$('orgAbout').textContent,/Исключений нет/);h.noWrites();
+  assert.deepEqual(json(d.exceptionLists),{modified:false,deleted:false});
+  await h.open();assert.ok(h.$('orgAbout').textContent.includes(label));
+  assert.match(h.$('orgAbout').textContent,/^Исключения: изменённых: неизвестно, удалённых: неизвестно$/m);h.noWrites();
  }
 });
 

@@ -118,7 +118,7 @@ for(const version of ['163.0','164.0']){
 test('timeZone не добавляет публичный метод ewsReader',()=>{
   const schema=JSON.parse(readFileSync('xpi/schema.json','utf8')).find(ns=>ns.namespace==='ewsReader');
   const names=schema.functions.map(fn=>fn.name).sort();
-  assert.equal(names.length,106);
+  assert.equal(names.length,119);
   for(const version of ['163.0','164.0']){
     const {reader}=boot(version);
     const actual=Object.keys(reader).filter(name=>typeof reader[name]==='function').sort();

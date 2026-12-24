@@ -79,6 +79,46 @@ main > a {
   vertical-align: middle;
 }
 
+#sharedToggle {
+  display: block;
+  margin-block: .75rem;
+}
+
+#sharedRegion {
+  padding: .75rem;
+  margin-block-end: 1rem;
+  border: 1px solid GrayText;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+#sharedRoot input,
+#sharedRoot select,
+#sharedRoot button {
+  display: block;
+  inline-size: 100%;
+  margin-inline: 0;
+  margin-block-end: .6rem;
+}
+
+/* У календарей оставляем место для стрелки. Полная подпись — под полем. */
+#sharedRoot div select {
+  padding-inline-end: 2em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Части границ UTC должны идти подряд, а не занимать отдельные flex-строки. */
+#sharedRoot li {
+  display: block;
+}
+
+@media (max-width: 360px) {
+  #sharedRegion {
+    padding-inline: .35rem;
+  }
+}
+
 :focus-visible {
   outline: 2px solid CanvasText;
   outline-offset: 2px;
@@ -517,3 +557,25 @@ li span {
 #orgMasterConfirmMessage:empty {
   margin: 0;
 }
+
+.local-list-plan, .series-exceptions-all { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.local-list-plan section { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; min-width: 0; }
+.local-list-plan :is(label, button, input[type=file]), .series-exceptions-all summary { max-width: 100%; min-width: 0; box-sizing: border-box; white-space: normal; }
+.local-list-plan input[type=file] { display: block; width: 100%; margin-top: .35rem; }
+.local-list-plan pre, .series-exceptions-all pre { font: inherit; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.series-exceptions-all summary { padding-block: .45rem; cursor: pointer; }
+
+/* Иначе внутренний минимум fieldset определяется шириной textarea в символах. */
+#pDescriptionDraft { box-sizing: border-box; min-inline-size: 0; max-inline-size: 100%; margin-inline: 0; }
+#pDescriptionDraft legend { box-sizing: border-box; max-inline-size: 100%; overflow-wrap: anywhere; }
+#pDescriptionDraft :is(textarea,button) { display: block; inline-size: 100%; margin-block: .4rem; }
+.local-list-plan { margin-block: 1rem; }
+/* Decisions and long file names must fit a narrow card, even at 200%. */
+.item-actions, .series-actions { min-inline-size: 0; max-inline-size: 100%; margin-block: 1rem; padding-block: .5rem; border-block-start: 1px solid currentColor; overflow-wrap: anywhere; }
+.description-parts, .series-actions fieldset { box-sizing: border-box; min-inline-size: 0; max-inline-size: 100%; margin-inline: 0; }
+.description-parts legend, .series-actions legend { max-inline-size: 100%; overflow-wrap: anywhere; }
+:is(.item-actions,.series-actions) :is(div,label,button,input,textarea,pre,a) { box-sizing: border-box; min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; }
+:is(.item-actions,.series-actions) :is(pre,button) { white-space: pre-wrap; }
+:is(.item-actions,.series-actions) :is(a,button,input,textarea) { display: block; min-block-size: 36px; margin-block: .4rem; }
+:is(.item-actions,.series-actions) :is(textarea,input) { inline-size: 100%; }
+:is(.item-actions,.series-actions) :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

@@ -11,8 +11,9 @@ var OrganizerController=class extends MeetingController {
       if(this.h.binding(key)!==b||b.dead||b.clearing||b.email!==email||b.hash!==hash||b.gen!==gen)this.fail('IdentityChanged');
     };
     const pending=await this.journal(b,entries=>({value:Object.values(entries)
-      .filter(e=>e.state==='pending'&&['change','cancel','masterChange','masterRosterChange'].includes(e.orgOp))
-      .map(e=>({id:e.item,kind:e.orgOp,at:e.at,ack:!!e.ack,title:e.title||'',start:e.start||''}))}),check);
+      .filter(e=>e.state==='pending'&&(['change','cancel','masterChange','masterRosterChange'].includes(e.orgOp)||
+        (e.feature==='series'&&['cancelAll','endBefore','remaining','split'].includes(e.operation))))
+      .map(e=>({id:e.item,kind:e.feature==='series'?e.operation:e.orgOp,at:e.at,ack:!!e.ack,title:e.title||'',start:e.start||''}))}),check);
     // A binding can be replaced while the queued journal read is pending.
     check();
     return {items:this.ownCandidates(key,b),pending};
@@ -36,19 +37,19 @@ var OrganizerController=class extends MeetingController {
       this.fail('OrganizerSeries');
     }
     if(d.allDay!==false&&!(allowAllDayRead&&d.allDay===true))this.fail('OrganizerAllDay');if(d.meeting!==true||d.sent!==true||d.cancelled!==false||!d.att.length)this.fail('NotSentMeeting');return d;}
-  async orgSeriesDetail(ctx,detail,folder){const W=this.W,owner=ctx.b.email;
+  async orgSeriesDetail(ctx,detail,folder,project){const W=this.W,owner=ctx.b.email;
     const check=d=>{if(d.allDay!==false)this.fail('OrganizerAllDay');if(d.meeting!==true||d.sent!==true||d.cancelled!==false)this.fail('NotSentMeeting');};
     check(detail);
-    const read=async id=>{const d=W.series(ctx.parser,await ctx.read('GetItem',W.seriesRequest(id)));
+    const read=async id=>{const xml=await ctx.read('GetItem',W.seriesRequest(id)),d=W.series(ctx.parser,xml);
       if(d.id!==id)this.fail('InvalidResponse');if(d.folder!==folder)this.fail('WrongFolder');if(d.organizer!==owner)this.fail('NotOrganizer');
-      if(d.allDay)this.fail('OrganizerAllDay');return d;};
-    const row=await read(detail.id);
+      if(d.allDay)this.fail('OrganizerAllDay');return {item:d,xml};};
+    const {item:row,xml:rowXml}=await read(detail.id);
     if(row.itemType!==detail.type||row.uid!==detail.uid)this.fail('InvalidResponse');
-    let master=row;
+    let master=row,masterXml=rowXml;
     if(row.itemType!=='RecurringMaster'){
       // Как в OccurrenceController: только явная связь, не поиск по теме или времени.
       if(!row.seriesId||row.seriesId===row.id||!row.ck||!Number.isFinite(Date.parse(row.recurrenceId)))this.fail('InvalidResponse');
-      master=await read(row.seriesId);
+      ({item:master,xml:masterXml}=await read(row.seriesId));
     }
     if(master.itemType!=='RecurringMaster')this.fail('NotSeries');
     if(master.uid!==row.uid||!master.recurrence||!Number.isFinite(Date.parse(master.start))||!Number.isFinite(Date.parse(master.end))||Date.parse(master.end)<=Date.parse(master.start))this.fail('InvalidResponse');
@@ -61,8 +62,19 @@ var OrganizerController=class extends MeetingController {
     }
     if(!this.hasChangeKey(master.ck)||!this.hasChangeKey(d.ck)||master.ck!==d.ck)this.fail('InvalidResponse');
     ctx.checkCurrent?.();
-    return {master,d};}
-  async orgSeriesCard(ctx,detail,folder){const {master,d}=await this.orgSeriesDetail(ctx,detail,folder),b=ctx.b,owner=b.email;
+    const result={master,d};
+    if(project){
+      let all;
+      const expanded=body=>{all=body;};
+      const text=project(ctx.parser,rowXml,masterXml,{owner,folder,detail,d,expanded});
+      if(typeof text==='string'&&text.trim()){
+        result.exceptionSummaryUtc=text;
+        if(typeof all==='string'&&all.length<=12000&&all.trim()&&all!==text)result.exceptionAllUtc=all;
+      }
+    }
+    return result;}
+  async orgSeriesCard(ctx,detail,folder){
+    const {master,d,exceptionSummaryUtc,exceptionAllUtc}=await this.orgSeriesDetail(ctx,detail,folder,this.orgSeriesSummary),b=ctx.b,owner=b.email;
     const {id,subject,location,start,end,recurrence,exceptions,guests,resources}=master,startTz=master.startTz||'UTC';
     // The series wire preserves the original timestamp. Only normalize an
     // explicit UTC offset for the read-only card, never a zone-less value.
@@ -82,10 +94,15 @@ var OrganizerController=class extends MeetingController {
       exceptionLines.push(`${label}: ${visible.join(', ')}${rest?' и ещё '+rest:''}`);
     }
     const startLocal=local(start),endLocal=local(end);
-    const pending=!!(await this.get(b,this.guardKey(b,id),ctx.checkCurrent)),allowed=this.permissions(d);
+    const liveOperation=await this.get(b,this.guardKey(b,id),ctx.checkCurrent),pending=!!liveOperation,allowed=this.permissions(d);
     // Разбор серии пропускает неразрешённые адреса; это не подтверждённый список получателей.
     return {kind:'seriesReadOnly',id,key:b.key,owner,subject,location,start,end,startTz,startLocal,endLocal,
       recurrence,exceptions,exceptionLines,roster:{addresses:guests,resources,complete:false},
+      ...(exceptionSummaryUtc?{exceptionSummaryUtc}:{}),
+      ...(exceptionAllUtc?{exceptionAllUtc}:{}),
+      ...(master.exceptionLists?{exceptionLists:master.exceptionLists}:{}),
+      ...(liveOperation?.feature==='series'&&liveOperation.operation==='split'&&liveOperation.item===id?
+        {splitPending:true,splitReady:liveOperation.phase==='ready'&&allowed.change}:{}),
       stamp:this.versionStamp(b,d),pending,canChange:allowed.change&&!pending,canCancel:allowed.cancel&&!pending};}
 
   remember(p,view){
@@ -106,6 +123,15 @@ var OrganizerController=class extends MeetingController {
     const bindingGen=hasOuter?outer:ctx.bindingGen;
     const {master,occ}=await this.occState(ctx,p);ctx.checkPreview?.();
     if(occ.start!==p.old.start||occ.end!==p.old.end||(!send&&(master.ck!==p.ck||occ.ck!==p.occCk)))this.fail('Stale');
+    const details=await this.occurrenceDetails(ctx,p,master,occ);ctx.checkPreview?.();
+    if(!send)return super.remember({...p,bindingGen},view);
+    const {d,series,roster}=details;
+    return super.remember({...p,bindingGen,roster},{...view,
+      masterRoster:{label:'Состав мастера серии (справочно, не список рассылки)',addresses:series.att.map(a=>a.email)},
+      recipients:d.att.map(a=>a.email),resources:d.att.filter(a=>a.role==='Resource').map(a=>a.email)});
+  }
+  async occurrenceDetails(ctx,p,master,occ){
+    const send=p.audience==='SendToAllAndSaveCopy',cancel=p.kind==='occCancel';
     if(occ.folder!==master.folder)this.fail('WrongFolder');
     if(!occ.id||occ.id===master.id||!occ.ck)this.fail('RosterInvalid');
     // The series reader drops unresolved mailboxes; read the full roster and rights by item ID.
@@ -113,22 +139,39 @@ var OrganizerController=class extends MeetingController {
     if(d.id!==occ.id||d.ck!==occ.ck||d.uid!==occ.uid||d.type!==occ.itemType)this.fail('Stale');
     if(d.folder!==master.folder)this.fail('WrongFolder');
     if(d.org!==ctx.b.email||d.mine!=='Organizer')this.fail('NotOrganizer');
-    if(d.allDay!==false)this.fail('OrganizerAllDay');
+    // DeleteItem не меняет время отменяемого экземпляра.
+    if(d.allDay!==false&&!(cancel&&d.allDay===true))this.fail('OrganizerAllDay');
     if(d.meeting!==true||d.sent!==true||d.cancelled!==false)this.fail('NotSentMeeting');
-    if(send&&(d.complete!==true||!d.att.length||d.att.length>100))this.fail('RosterInvalid');
+    if(send&&(d.complete!==true||!Array.isArray(d.att)||!d.att.length||d.att.length>100))this.fail('RosterInvalid');
     // This cancellation uses DeleteItem, not the single-meeting CancelCalendarItem action.
-    if((p.kind==='occCancel'?d.remove:d.modify)!==true)this.fail('OrganizerRights');
-    if(!send)return super.remember({...p,bindingGen},view);
+    if((cancel?d.remove:d.modify)!==true)this.fail('OrganizerRights');
+    if(!send)return;
     const series=await this.orgDetail(ctx,master.id);ctx.checkPreview?.();
     if(series.id!==master.id||series.ck!==master.ck||series.uid!==master.uid||series.type!=='RecurringMaster')this.fail('Stale');
     if(series.folder!==master.folder||series.org!==d.org)this.fail('RosterInvalid');
-    if(series.complete!==true||JSON.stringify(this.roster(series))!==JSON.stringify(this.roster(d)))this.fail('RosterInvalid');
-    return super.remember({...p,bindingGen},{...view,
-      masterRoster:{label:'Состав мастера серии (справочно, не список рассылки)',addresses:series.att.map(a=>a.email)},
-      recipients:d.att.map(a=>a.email),resources:d.att.filter(a=>a.role==='Resource').map(a=>a.email)});
+    const roster=this.roster(d);
+    if(series.complete!==true||!Array.isArray(series.att)||JSON.stringify(this.roster(series))!==JSON.stringify(roster))this.fail('RosterInvalid');
+    return {d,series,roster};
   }
-  async orgInspect(key,id){const ctx=await this.io(key),d=await this.ownMeeting(ctx,id,(row,folder)=>this.orgSeriesCard(ctx,row,folder),false,true);
-    if(d.kind==='seriesReadOnly')return d;
+  // У каждого контекста свой host порта. Поколение меняется ещё до первого await.
+  #inspections=new WeakMap();
+  async orgInspect(key,id){
+    const host=this.h.recurrenceMasterHost?.(key),ticket={};
+    if(host){this.#inspections.set(host,ticket);host.revoke();}
+    let source;
+    const ctx=await this.io(key),d=await this.ownMeeting(ctx,id,(detail,folder)=>{
+      if(host&&(detail.type==='Occurrence'||detail.type==='Exception'))source={owner:detail.org,folder,detail};
+      return this.orgSeriesCard(ctx,detail,folder);
+    },false,true);
+    if(d.kind==='seriesReadOnly'){
+      // Только после проверки серии и журнала; публичная карточка остаётся карточкой мастера.
+      if(source&&this.#inspections.get(host)===ticket){
+        ctx.checkCurrent?.();
+        if(this.#inspections.get(host)===ticket&&ctx.b.email===source.owner&&ctx.b.gen===ctx.bindingGen&&!ctx.b.clearing)
+          host.select(source);
+      }
+      return d;
+    }
     const pending=!!(await this.get(ctx.b,this.guardKey(ctx.b,id))),allowed=this.permissions(d),allDay=d.allDay===true;
     return {id,owner:ctx.b.email,...OrganizerWire.values(d),stamp:this.versionStamp(ctx.b,d),att:d.att,complete:d.complete,pending,
       allDay,canChange:!allDay&&allowed.change&&!pending,canCancel:!allDay&&allowed.cancel&&!pending,...(allDay?{reason:'OrganizerAllDay',allDayDates:d.allDayDates??null}:{})};}

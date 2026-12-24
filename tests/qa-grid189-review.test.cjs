@@ -236,7 +236,7 @@ async function checkRepeat(ui){
 
 test('HTML и настоящий bind: обработчики meetings.js уже стоят и заменяются обёртками',async()=>{
  const scripts=[...html.matchAll(/<script src="([^"]+)"/g)].map(m=>m[1]);
- assert.deepEqual(scripts.slice(-2),['organizer-ui.js','meetings.js']);
+ assert.deepEqual(scripts.slice(-3),['organizer-ui.js','personal-file-panel.js','meetings.js']);
  const h=await fixture();
  assert.equal(h.binds,1);
  for(const [[id,event],i] of navigation.map((pair,i)=>[pair,i])){

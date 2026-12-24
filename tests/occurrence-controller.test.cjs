@@ -193,6 +193,61 @@ test('предпросмотр показывает аудиторию и адр
   a.deepEqual(JSON.parse(JSON.stringify(v.recipients)),['b@dept.invalid']);
   a.equal(v.old.start,'2026-12-14T09:00:00.000Z');a.equal(v.start,h.CHANGE.start);
 });
+const sendPreview=(h,cancel)=>cancel?h.ctl.occCancelPreview(h.b.key,'m1',{date:'2026-12-14',audience:'SendToAllAndSaveCopy'}):h.view();
+for(const cancel of [false,true])test(`${cancel?'Отмена':'Изменение'}: одинаковая замена обоих составов без смены версий запрещена`,async()=>{
+  const h=boot(),v=await sendPreview(h,cancel);
+  h.s.guests=['other@dept.invalid'];
+  a.deepEqual(await codeOf(h.ctl.confirm(v.token)),{ok:false,code:'RosterInvalid'});
+  a.equal(h.writes(),0);a.equal(h.journals.size,0);a.equal(h.tokens(),1);
+  a.equal((await codeOf(h.ctl.confirm(v.token))).code,'PreviewExpired');
+});
+test('подтверждение сверяет роли, полноту, идентичность и права до резерва',async()=>{
+  const optional={att:[{email:'b@dept.invalid',role:'Optional'}]};
+  for(const cancel of [false,true])for(const [target,fields,code] of [
+    [null,optional,'RosterInvalid'],['o2',optional,'RosterInvalid'],['m1',optional,'RosterInvalid'],
+    ['o2',{complete:false},'RosterInvalid'],['m1',{complete:false},'RosterInvalid'],
+    ['o2',{uid:'other'},'Stale'],['m1',{id:'other'},'Stale'],
+    ['o2',{ck:'other'},'Stale'],['m1',{ck:'other'},'Stale'],
+    ['o2',{mine:'Unknown'},'NotOrganizer'],['m1',{folder:'other'},'RosterInvalid'],
+    ['m1',{mine:'Unknown'},'NotOrganizer'],['m1',{allDay:true},'OrganizerAllDay'],
+    ['m1',{cancelled:true},'NotSentMeeting'],['m1',{sent:false},'NotSentMeeting'],
+    ['m1',{meeting:false},'NotSentMeeting'],
+    ['o2',cancel?{remove:false}:{modify:false},'OrganizerRights'],
+    ['m1',cancel?{remove:false}:{modify:false},'OrganizerRights']
+  ]){
+    const h=boot(),v=await sendPreview(h,cancel),detail=h.ctl.orgDetail.bind(h.ctl);
+    h.ctl.orgDetail=async(ctx,id)=>{
+      const d=await detail(ctx,id);
+      return !target||id===target?{...d,...fields}:d;};
+    a.deepEqual(await codeOf(h.ctl.confirm(v.token)),{ok:false,code});
+    a.equal(h.writes(),0);a.equal(h.journals.size,0);a.equal(h.tokens(),1);
+  }
+});
+test('перестановка участников и правка публичной сводки не меняют намерение',async()=>{
+  for(const cancel of [false,true]){
+    const h=boot({guests:['b@dept.invalid','c@dept.invalid']}),v=await sendPreview(h,cancel);
+    a.equal(Object.hasOwn(v,'roster'),false);
+    v.recipients.length=0;v.masterRoster.addresses.length=0;
+    h.s.guests.reverse();
+    const start=h.calls.length;
+    a.equal((await h.ctl.confirm(v.token)).verified,true);
+    a.deepEqual(h.calls.slice(start).filter(c=>c.body?.detail).map(c=>c.body.detail),['o2','m1']);
+    a.equal(h.writes(),1);a.equal(h.tokens(),1);
+  }
+});
+test('смена привязки после каждого полного чтения прерывает подтверждение',async()=>{
+  for(const target of ['o2','m1']){
+    const h=boot(),v=await h.view(),detail=h.ctl.orgDetail.bind(h.ctl),ids=[];
+    h.ctl.orgDetail=async(ctx,id)=>{
+      ids.push(id);
+      const d=await detail(ctx,id);
+      if(id===target)h.host.binding=()=>({...h.b});
+      return d;};
+    a.deepEqual(await codeOf(h.ctl.confirm(v.token)),{ok:false,code:'PreviewExpired'});
+    a.deepEqual(ids,target==='o2'?['o2']:['o2','m1']);
+    a.equal(h.writes(),0);a.equal(h.journals.size,0);
+  }
+});
 test('подтверждение: одна запись UpdateItem и проверка чтением',async()=>{
   const h=boot();
   const v=await h.view();

@@ -102,16 +102,31 @@ var MeetingController = class {
   createView(v,owner){const {subject,start,end,location,body,required,optional,resources=[]}=v;
     const view={kind:'create',owner,subject,start,end,location,body,required,optional,resources,recipients:[...required,...optional,...resources],attachments:this.attachmentSummary(v.attachments)};
     for(const k of ['allDay','reminder','busy','sensitivity','categories'])if(v[k]!==undefined)view[k]=v[k];
-    const summary=this.recurrenceSummary(v.recurrence);if(summary)view.recurrenceSummary=summary;
-    return view;}
+    return this.recurrenceView(view,v.recurrence);}
+  recurrenceView(view,repeat){
+    const summary=this.recurrenceSummary(repeat);
+    if(!summary)return view;
+    view.recurrenceSummary=summary;
+    // Прогноз по шаблону без учёта серверных исключений.
+    try{
+      const rows=Recurrence.nextDates(repeat,3);
+      if(Array.isArray(rows)&&rows.length>0&&rows.length<=3&&
+         rows.every(({date,index},i)=>index===i+1&&typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)))
+        view.recurrenceDates=rows.map(row=>row.date);
+    }catch{ /* Без расчёта оставляем прежнюю сводку. */ }
+    return view;
+  }
   recurrenceSummary(repeat){
     if(!repeat?.range)return '';
     const {type,interval:n,range}=repeat;
     const plural=(x,one,few,many)=>x%100>=11&&x%100<=14?many:x%10===1?one:x%10>=2&&x%10<=4?few:many;
     const days={Monday:'понедельник',Tuesday:'вторник',Wednesday:'среда',Thursday:'четверг',Friday:'пятница',Saturday:'суббота',Sunday:'воскресенье'};
+    const month=({January:'января',February:'февраля',March:'марта',April:'апреля',May:'мая',June:'июня',July:'июля',August:'августа',September:'сентября',October:'октября',November:'ноября',December:'декабря'})[repeat.month];
     const text=type==='Daily'?(n===1?'ежедневно':`каждые ${n} ${plural(n,'день','дня','дней')}`):
       type==='Weekly'&&Array.isArray(repeat.days)?`${n===1?'еженедельно':`раз в ${n} ${plural(n,'неделю','недели','недель')}`}, дни: ${repeat.days.map(d=>days[d]).join(', ')}`:
-      type==='AbsoluteMonthly'?`${n===1?'ежемесячно':`раз в ${n} ${plural(n,'месяц','месяца','месяцев')}`} ${repeat.dayOfMonth}-го числа`:'';
+      type==='AbsoluteMonthly'?`${n===1?'ежемесячно':`раз в ${n} ${plural(n,'месяц','месяца','месяцев')}`} ${repeat.dayOfMonth}-го числа`:
+      type==='AbsoluteYearly'?`ежегодно, ${repeat.dayOfMonth} ${month}`:
+      ['RelativeMonthly','RelativeYearly'].includes(type)?`${type==='RelativeYearly'?'ежегодно, месяц: '+month:'интервал в месяцах: '+n}, ${days[repeat.days[0]]}, ${{First:'первый',Second:'второй',Third:'третий',Fourth:'четвёртый',Last:'последний'}[repeat.index]}`:'';
     const end=range.kind==='none'?'без окончания':range.kind==='count'?`${range.count} ${plural(range.count,'раз','раза','раз')}`:range.kind==='date'?`до ${range.end}`:'';
     return text&&end?`Повтор: ${text}; ${end}`:'';
   }
@@ -424,7 +439,7 @@ var MeetingController = class {
     };
     return {b,hash,owner,p,guard,digest,aliasFor,validate};
   }
-  #personalPendingFields=new Set(['subject','location','time','days','busy','reminder','sensitivity','categories','details','schedule','schedulePair','delete']);
+  #personalPendingFields=new Set(['subject','location','time','days','busy','reminder','sensitivity','categories','details','schedule','schedulePair','delete','fileAdd','fileRemove','bodyText']);
   async personalItemPending(key,id){
     this.personalEditAllowed();
     if(arguments.length!==2||![key,id].every(v=>this.#personalRef(v)&&!/\p{Bidi_Control}/u.test(v)))this.fail('InvalidId');
@@ -1074,6 +1089,7 @@ var MeetingController = class {
     check();
     const folder=await this.owned({...ctx,read},'calendar',strict);
     check();
+    if(strict===false && selection.expectedFolderId!==undefined && folder!==selection.expectedFolderId)this.fail('WrongFolder');
     const xml=await read('GetItem',strict==='description'?W.personalDescriptionRequest(id):
       strict?W.personalModifyRequest(id):W.personalReadRequest(id,true,true));
     check();
@@ -1142,8 +1158,7 @@ var MeetingController = class {
     return view;}
   personalView(v,owner){const {subject,start,end,allDay,busy,sensitivity,location,body,reminder,categories}=v;
     const view={kind:'personal',owner,subject,start,end,allDay,busy,sensitivity,location,body,reminder,categories,attachments:this.attachmentSummary(v.attachments)};
-    const summary=this.recurrenceSummary(v.recurrence);if(summary)view.recurrenceSummary=summary;
-    return view;}
+    return this.recurrenceView(view,v.recurrence);}
   async previewPersonal(key,input){const ctx=await this.previewIO(key),v=this.W.personalDraft(input);await this.owned(ctx);return this.remember({key,binding:ctx.b,bindingGen:ctx.bindingGen,kind:'personal',draft:v},this.personalView(v,ctx.b.email));}
   async serial(key,op,map){const old=map.get(key)||Promise.resolve(),task=old.catch(()=>{}).then(op);map.set(key,task);try{return await task;}finally{if(map.get(key)===task)map.delete(key);}}
   withJournalQueue(hash,op){return this.serial(hash,op,this.journalQueues);}
@@ -1231,7 +1246,7 @@ var MeetingController = class {
     // a moved start of the SAME meeting (same UID) must not slip past the pending record either — the alias
     // is keyed by start, so a changed start alone would otherwise hide an unresolved earlier attempt.
     if(target&&!pend){const clash=await this.journal(b,entries=>({value:Object.values(entries).some(e=>e.state==='pending'&&!e.orgOp&&e.action===p.action&&e.org===target.d.org&&(e.uid===target.d.uid||e.start===target.d.start))}),check);check?.();if(clash)this.fail('Uncertain');}
-    if(!pend&&old){if(p.kind==='create'){const match=await this.lookup(ctx,folder,'marker',sig,'CalendarItem');check?.();if(match){const d=await this.detail(ctx,match.id,'calendar',p.draft.allDay);check?.();if(d.folder===folder&&this.matchesNew(d,p.draft,b.email)){await this.store(b,sig,{at:Date.now(),state:'sent',verified:true},check);this.h.refresh(b.key);return {accepted:true,duplicate:true,verified:true};}}}this.fail('Uncertain');}
+    if(!pend&&old){if(p.kind==='create'){const match=await this.lookup(ctx,folder,'marker',sig,'CalendarItem');check?.();if(match){const d=await this.detail(ctx,match.id,'calendar',p.draft.allDay);check?.();if(d.folder===folder&&this.matchesNew(d,p.draft,b.email)&&await this.checkCreatedRule(ctx,d,p.draft,check)){await this.store(b,sig,{at:Date.now(),state:'sent',verified:true},check);this.h.refresh(b.key);return {accepted:true,duplicate:true,verified:true};}}}this.fail('Uncertain');}
     // До вызова сервера можно восстановить прежние записи, включая снятый pending ответа.
     let pending;
     try{
@@ -1263,7 +1278,7 @@ var MeetingController = class {
     catch(e){if((check&&e?.code==='PreviewExpired')||/^(?:Error(?:AccessDenied|SendAsDenied|InvalidChangeKey|ChangeKeyRequired|InvalidIdMalformed|IrresolvableConflict|ItemNotFound|InvalidReferenceItem|InvalidRecipients|InvalidRecipientSubfilter|InvalidPropertyForOperation|InvalidPropertyRequest|CalendarIsCancelledForAccept|MessageSubmissionBlocked)|Authentication|HTTP40[0134]|IdentityChanged|Unavailable)$/.test(e?.code||'')){await finish(null);throw e;}this.fail('Uncertain');}
     // Persist acknowledgement before any readback. A failing read must never trigger another send.
     try{await finish({at:Date.now(),state:'sent',verified:false});}catch{this.fail('Uncertain');}
-    let verified=false;try{if(p.kind==='create'){const d=await this.detail(ctx,result.id,'calendar',p.draft.allDay);verified=d.folder===folder&&this.matchesNew(d,p.draft,b.email);}else{let id=target.linked?.id||(target.d.kind==='calendar'?target.d.id:null);if(id){try{const d=await this.detail(ctx,id,'calendar');verified=d.folder===folder&&d.org===target.d.org&&d.uid===target.d.uid&&d.mine===W.response[p.action];}catch(e){if(p.action==='decline'&&e.code==='ErrorItemNotFound')verified=true;else throw e;}}}if(verified)await this.store(b,sig,{at:Date.now(),state:'sent',verified:true},check);}catch{/* acknowledged but verification still outstanding; no retry of the command */}
+    let verified=false;try{if(p.kind==='create'){const d=await this.detail(ctx,result.id,'calendar',p.draft.allDay);verified=d.folder===folder&&this.matchesNew(d,p.draft,b.email)&&await this.checkCreatedRule(ctx,d,p.draft,check);}else{let id=target.linked?.id||(target.d.kind==='calendar'?target.d.id:null);if(id){try{const d=await this.detail(ctx,id,'calendar');verified=d.folder===folder&&d.org===target.d.org&&d.uid===target.d.uid&&d.mine===W.response[p.action];}catch(e){if(p.action==='decline'&&e.code==='ErrorItemNotFound')verified=true;else throw e;}}}if(verified)await this.store(b,sig,{at:Date.now(),state:'sent',verified:true},check);}catch{/* acknowledged but verification still outstanding; no retry of the command */}
     this.h.refresh(b.key);return {accepted:true,verified,duplicate:false};}
   async startPending(b,op,check,undo,keys){try{await this.journal(b,op,check,undo,keys);}catch(e){
     const code=e?.code||'';
@@ -1329,6 +1344,23 @@ var MeetingController = class {
       }
     }catch{return mismatch;}
   }
+  sameAdvancedPattern(rule,repeat){
+    if(!rule||!repeat||rule.type!==repeat.type||rule.interval!==repeat.interval||!rule.range||!repeat.range)return false;
+    if(['kind','start','end','count'].some(k=>rule.range[k]!==repeat.range[k]))return false;
+    if(repeat.type.endsWith('Yearly')&&(!repeat.month||repeat.month!==rule.month))return false;
+    if(repeat.type==='AbsoluteYearly')return !!repeat.dayOfMonth&&rule.dayOfMonth===repeat.dayOfMonth;
+    return !!repeat.index&&repeat.index===rule.index&&Array.isArray(rule.days)&&Array.isArray(repeat.days)&&
+      rule.days.length===1&&repeat.days.length===1&&rule.days[0]===repeat.days[0];
+  }
+  async checkCreatedRule(ctx,d,v,check){
+    if(!['AbsoluteYearly','RelativeMonthly','RelativeYearly'].includes(v.recurrence?.type))return true;
+    const W=this.W;
+    check?.();const xml=await ctx.read('GetItem',W.seriesRequest(d.id),check);check?.();
+    const master=W.series(ctx.parser,xml);
+    return d.itemType==='RecurringMaster'&&master.itemType===d.itemType&&master.id===d.id&&master.ck===d.ck&&
+      master.folder===d.folder&&master.organizer===d.org&&!master.cancelled&&master.isMeeting===true&&
+      this.sameAdvancedPattern(master.recurrence,v.recurrence);
+  }
   matchesPersonal(d,v){return this.comparePersonal(d,v).verified;}
   comparePersonal(d,v){
     const mismatch={verified:false};
@@ -1352,6 +1384,7 @@ var MeetingController = class {
       if(!r||!w||rule.type!==repeat.type||rule.interval!==repeat.interval||r.kind!==w.kind||r.start!==w.start||r.count!==w.count||r.end!==w.end)return mismatch;
       if(repeat.type==='Weekly'&&(rule.firstDay!==repeat.firstDay||!sameStrings(rule.days,repeat.days)))return mismatch;
       if(repeat.type==='AbsoluteMonthly'&&rule.dayOfMonth!==repeat.dayOfMonth)return mismatch;
+      if(['AbsoluteYearly','RelativeMonthly','RelativeYearly'].includes(repeat.type)&&!this.sameAdvancedPattern(rule,repeat))return mismatch;
     }else{
       const {location:expected=''}=v,{location:actual=''}=d;
       if(d.recurrence||typeof expected!=='string')return mismatch;

@@ -19,7 +19,11 @@ function boot(){
     seriesRequest:id=>({id}),series:(_,body)=>body,
     occurrenceReadRequest:(id,ck,index)=>({id,ck,index}),occurrenceRead:(_,body)=>body,
     occurrenceChange:(id,ck,index,change,audience)=>({id,ck,index,change,audience}),occurrenceAck:(_,body)=>body};
-  const ctx=createContext({Ews:{Fault},MeetingWire:W,Intl,URL,Date:class extends Date{static now(){return now;}}});
+  const OrganizerWire={detailXml:id=>({id}),detail:(_,row)=>({
+    ...row,type:row.itemType,org:row.organizer,mine:'Organizer',allDay:false,
+    meeting:true,sent:true,modify:true,complete:true,att:[{role:'Required',email:'guest@dept.invalid'}]
+  })};
+  const ctx=createContext({Ews:{Fault},MeetingWire:W,OrganizerWire,Intl,URL,Date:class extends Date{static now(){return now;}}});
   for(const name of ['zones.js','core.js','recurrence.js','meeting-controller.js','organizer-controller.js','occurrence-controller.js']){
     const filename='xpi/'+name;
     runInContext(readFileSync(filename,'utf8'),ctx,{filename});
@@ -59,6 +63,7 @@ function boot(){
     const occ={...common,id:'o2',ck:'ok2',itemType:'Occurrence',seriesId:master.id,recurrenceId:old.start,...old};
     bindings.set(b.key,b);server.set(b.hash,{master,occ});
     const p={key:b.key,binding:b,kind:'occurrence',id:master.id,ck:master.ck,folder:master.folder,
+      roster:['Required guest@dept.invalid'],
       occId:occ.id,occCk:occ.ck,recurrenceId:occ.recurrenceId,index:2,date,old,change,audience};
     const alias=ctl.guard(b,p.id,p.index),sig=ctl.sig(b,p.id,p.ck,p.index,p.change,p.audience);
     const legacy={state:'pending',at:ctl.startedAt-1,orgOp:'occChange',item:p.id,ck:p.ck,folder:p.folder,

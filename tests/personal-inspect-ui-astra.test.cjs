@@ -279,15 +279,15 @@ test('Описание только из проверки: переносы, б�
 test('Вложения: буквальный текст перед описанием и очистка при повторной проверке',async t=>{
  const {api,e,list,select,open}=await page(t);
  const files=[{name:'<b>отчёт</b>.txt',size:42,id:'hidden-id'},{name:'два.txt',size:7}];
- const label='<b>отчёт</b>.txt (42 байт), два.txt (7 байт)';
+ const label='1. <b>отчёт</b>.txt (42 байт)\n2. два.txt (7 байт)';
  e.pBody.value='Черновик';e.pAttachPick.files=[{name:'мой.txt',size:1}];await e.pAttachPick.onchange();
  const attached=e.pAttachList.children[0];
  for(const day of [{},{allDay:true,start:'2028-02-29',end:'2028-03-01'}]){
   api.list=()=>[{...rows[0],...day}];await list();select('one');
-  for(const [attachmentInfo,text] of [[{files,partial:false},label],[undefined,'нет данных'],[{files,partial:true},label+', список неполный'],[{files:[],partial:true},'список неполный'],[{files:[],partial:false},'нет']]){
+  for(const [attachmentInfo,text] of [[{files,partial:false},'\n'+label],[undefined,' нет данных'],[{files,partial:true},'\n'+label+'\nсписок неполный'],[{files:[],partial:true},' список неполный'],[{files:[],partial:false},' нет']]){
    api.detail=()=>({...info,...day,attachmentInfo,description:'Текст'});
    const checking=open();assert.equal(e.pDetail.textContent,'');await checking;
-   assert.ok(e.pDetail.textContent.endsWith(`Напоминание: нет данных · Вложения: ${text}\nОписание: Текст`),e.pDetail.textContent);
+   assert.ok(e.pDetail.textContent.endsWith(`Напоминание: нет данных · Вложения:${text}\nОписание: Текст`),e.pDetail.textContent);
    assert.doesNotMatch(e.pDetail.textContent,/hidden-id/);assert.equal(e.pDetail.hidden,false);
    assert.equal(e.pDetail.innerHTML,undefined);assert.equal(e.pDetail.children.length,0);
    assert.equal(e.pBody.value,'Черновик');assert.deepEqual(e.pAttachList.children,[attached]);
@@ -678,13 +678,13 @@ test('Кнопка → Experiment → контроллер → SOAP: тольк�
  for(const row of [timed,day]){
   allDay=row.dateOnly;b.rows=[{...row}];await choose();
   for(const [nodes,label] of [
-   [withFiles(good,file('<b>текст</b>',7)),'отчёт.txt (42 байт), <b>текст</b> (7 байт)'],
-   [[], 'нет данных'],[withFiles(good,bad),'отчёт.txt (42 байт), список неполный'],
-   [withFiles(bad),'список неполный'],[[T('HasAttachments','false')],'нет']
-  ])await t.test(`${allDay?'Весь день':'Со временем'}: вложения — ${label}`,async()=>{
+   [withFiles(good,file('<b>текст</b>',7)),'\n1. отчёт.txt (42 байт)\n2. <b>текст</b> (7 байт)'],
+   [[], ' нет данных'],[withFiles(good,bad),'\n1. отчёт.txt (42 байт)\nсписок неполный'],
+   [withFiles(bad),' список неполный'],[[T('HasAttachments','false')],' нет']
+  ])await t.test(`${allDay?'Весь день':'Со временем'}: вложения — ${label.trim().replaceAll('\n','; ')}`,async()=>{
    attachments=nodes;await inspect();assert.equal(e.pDetail.hidden,false);
    assert.doesNotMatch(e.pDetail.textContent,/secret-|лишнее.txt/);
-   assert.ok(e.pDetail.textContent.endsWith(` · Вложения: ${label}\nОписание: ${description}`),e.pDetail.textContent);
+   assert.ok(e.pDetail.textContent.endsWith(` · Вложения:${label}\nОписание: ${description}`),e.pDetail.textContent);
   });
  }
  await t.test('Поиск в кэше без SOAP, затем явный выбор и только три чтения',async()=>{

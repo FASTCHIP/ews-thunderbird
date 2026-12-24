@@ -26,6 +26,19 @@ function setup(version='162.0',next=version){
   return {api,reader:api.getAPI({}).ewsReader,trace,logs,result};
 }
 
+test('Без источника общие календари недоступны без обращения к Exchange',async()=>{
+  const {reader,api,trace}=setup();
+  api.call=()=>{trace.push(['call']);throw Error('Exchange');};
+  for(const mode of ['single','compare']){
+    assert.equal(await reader.sharedSelect('ews-reader://mailbox/'+'a'.repeat(64),mode),false);
+    assert.equal(await reader.sharedList(),null);
+    assert.equal(await reader.sharedLoad(1,1,'a',mode==='single'?'':'b','2024-01-01T00:00:00.000Z','2024-02-01T00:00:00.000Z'),null);
+    assert.equal(await reader.sharedCancel(1,1),false);
+    assert.equal(await reader.sharedClose(),undefined);
+    assert.deepEqual(trace,[]);
+  }
+});
+
 test('В схеме и API нет других новых методов',()=>{
   const {reader}=setup();
   const names=`start inspect clearCache localInventory forgetLocal forgetOrphan configure refresh signIn meetList meetInspect
@@ -33,8 +46,9 @@ test('В схеме и API нет других новых методов',()=>{
     personalCreate meetReply meetConfirm meetContext directorySearch nativeDirectorySearch roomLists roomSearch availability
     plannedCreate orgList orgInspect orgMasterPreview orgMasterConfirm orgProposalPreview orgRecover orgPreview occPreview
     occCancelPreview occRecover occPending orgMasterRosterPreview ${stage} ${confirm} ${discard} ${reconcile} personalLocationPreview personalLocationStage personalLocationConfirm personalLocationDiscard personalLocationReconcile personalTimePreview personalTimeStage personalTimeConfirm personalTimeDiscard personalTimeReconcile personalDeleteCheck personalDeleteStage personalDeleteConfirm personalDeleteDiscard personalDeletePending personalDeleteReconcile personalDaysCheck personalDaysStage personalDaysConfirm personalDaysDiscard personalDaysReconcile personalEditPending personalItemPending personalBusyCheck personalBusyStage personalBusyConfirm personalBusyDiscard personalBusyReconcile personalReminderCheck personalReminderStage personalReminderConfirm personalReminderDiscard personalReminderReconcile personalSensitivityCheck personalSensitivityStage personalSensitivityConfirm personalSensitivityDiscard personalSensitivityReconcile personalCategoriesCheck personalCategoriesStage personalCategoriesConfirm personalCategoriesDiscard personalCategoriesReconcile personalDetailsCheck personalDetailsStage personalDetailsConfirm personalDetailsDiscard personalDetailsReconcile personalDescriptionCheck personalDescriptionStage personalDescriptionDiscard personalScheduleCheck personalSchedulePairCheck personalSchedulePairStage personalSchedulePairConfirm personalSchedulePairDiscard personalSchedulePairReconcile personalScheduleStage personalScheduleConfirm personalScheduleDiscard personalScheduleReconcile`.split(/\s+/).sort();
-  assert.deepEqual(schema.functions.map(f=>f.name).sort(),names);
-  assert.deepEqual(Object.keys(reader).sort(),[...names,'onBindingsChanged'].sort());
+  const shared=['contentInspect','contentRead','contentStage','contentReconcile','seriesStage','seriesReconcile','changeCommit','changeDiscard','sharedSelect','sharedList','sharedLoad','sharedCancel','sharedClose'];
+  assert.deepEqual(schema.functions.map(f=>f.name).sort(),[...names,...shared].sort());
+  assert.deepEqual(Object.keys(reader).sort(),[...names,...shared,'onBindingsChanged'].sort());
   for(const name of [stage,confirm,discard,reconcile]){
     const fields=name===stage?['key','id','expectedSubject','newSubject','revision']:name===reconcile?['key','id']:['token'];
     assert.deepEqual(schema.functions.find(f=>f.name===name),{name,type:'function',async:true,parameters:fields.map(name=>({name,type:'string'}))});

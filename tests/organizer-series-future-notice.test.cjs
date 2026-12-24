@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = name => readFileSync(`xpi/${name}`, 'utf8');
 const markup = source('meetings.html');
 const noticeId = 'occScopeNote';
-const noticeText = 'изменение и отмена доступны только для выбранного экземпляра; «этот и последующие» и вся серия в этой версии не изменяются.';
+const noticeText = 'Кнопки этого раздела изменяют или отменяют только выбранный экземпляр. Другие даты серии не затрагиваются.';
 const owner = 'organizer@dept.invalid', date = '2030-02-01', audience = 'SendToNone';
 const old = {start: `${date}T09:00:00.000Z`, end: `${date}T10:00:00.000Z`};
 const change = {start: `${date}T13:00:00.000Z`, end: `${date}T14:00:00.000Z`};
